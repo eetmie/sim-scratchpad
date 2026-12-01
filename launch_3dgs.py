@@ -373,10 +373,12 @@ def save_snapshot(app, viewport, path):
 
 
 def create_motion(args, stage, command_source, bridge):
+    from basin_contact import BasinContact
     from hydraulic_motion import Gamepad, HydraulicMotion, MotionWorker, SceneJoints
 
     joints = SceneJoints(stage)
-    motion = HydraulicMotion(joints.initial, joints.limits, dynamics=not args.nodynamics, repo=args.actuator_repo)
+    motion = HydraulicMotion(joints.initial, joints.limits, dynamics=not args.nodynamics,
+                             repo=args.actuator_repo, contact=BasinContact(joints))
     joints.apply(motion.position)
     valve_source = None
     if command_source is None:
@@ -444,6 +446,9 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
     ros_frames = None
     live = None
     worker = None
+    sand = None
+    sand_step_ms, sand_publish_ms = deque(maxlen=10000), deque(maxlen=10000)
+    sand_step_total = sand_publish_total = 0.0
     cleanup = ExitStack()
     cleanup.callback(lambda: app.close(exit_code=exit_code))
     frame_ms = deque(maxlen=10000)
@@ -463,6 +468,12 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
         app.reset_render_settings()
         app.update()
         viewport = configure_display(args, stage, sensor_only)
+
+        if args.mode:
+            from scene_sand import SandController
+
+            sand = SandController(stage, gamepad=args.mode == "gamepad")
+            cleanup.callback(sand.close)
 
         if args.depth_maps:
             from depth_mapping import DepthMapping
@@ -501,7 +512,8 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
             "Display: %s. Close the Isaac Sim window to exit.",
             "scene viewport disabled" if sensor_only else str(viewport.camera_path),
         )
-        timeline = omni.timeline.get_timeline_interface() if worker is not None or ros_frames is not None else None
+        timeline = omni.timeline.get_timeline_interface() if sand is not None or ros_frames is not None else None
+        previous_motion_time = None
         frame = 0
         replay_started, previous_loop, replay_ops = time.monotonic(), 0, {}
         while app.is_running() and (not args.frames or frame < args.frames):
@@ -509,11 +521,13 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
             if live:
                 live.pace()
             if timeline and timeline.is_playing():
-                raise RuntimeError("Keep physics paused while capturing kinematic USD poses for gamepad or ROS")
+                raise RuntimeError("Keep physics paused while capturing kinematic USD poses")
+            pose_reset = False
             if worker is not None:
-                command, reset = command_source() if command_source is not None else (None, False)
-                joints.apply(worker.sample(command, reset))
-                if reset:
+                command, pose_reset = command_source() if command_source is not None else (None, False)
+                position, motion_time = worker.sample_timed(command, pose_reset)
+                joints.apply(position)
+                if pose_reset:
                     depth_mapping.clear()
             if ros_frames is not None and not live:
                 ros_frames.bridge.spin()
@@ -527,10 +541,26 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
                     elapsed = time.monotonic() - replay_started
                     loop = int(elapsed / replay_duration)
                     index = max(0, bisect.bisect_right(replay_times, elapsed % replay_duration) - 1)
-                if loop != previous_loop and depth_mapping is not None:
+                pose_reset = loop != previous_loop
+                if pose_reset:
                     depth_mapping.clear()
                 previous_loop = loop
                 apply_transforms(stage, replay[index]["transforms"], replay_ops)
+                motion_time = replay_times[index]
+            if sand is not None:
+                if pose_reset or previous_motion_time is None:
+                    sand.reset()
+                elif motion_time > previous_motion_time:
+                    started = time.perf_counter()
+                    changed = sand.update(motion_time - previous_motion_time, publish=False)
+                    stepped = time.perf_counter()
+                    sand_step_ms.append((stepped - started) * 1000)
+                    sand_step_total += sand_step_ms[-1]
+                    if changed:
+                        sand.publish()
+                        sand_publish_ms.append((time.perf_counter() - stepped) * 1000)
+                        sand_publish_total += sand_publish_ms[-1]
+                previous_motion_time = motion_time
             frame += 1
             # A depth capture already pumps Kit and renders through Replicator.
             # Service the ordinary viewport only when no capture was due.
@@ -554,14 +584,22 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
                     f"Control {report['achieved_hz']:.1f} Hz | MLP p95 {inference:.2f} ms | "
                     f"{'IR' if live else 'viewer loop'} {(frame - report_frame) / elapsed:.1f} Hz | "
                     f"maps {(depth_mapping.sample_count - report_samples) / elapsed:.1f} Hz | "
-                    f"dropped {report['dropped_wall_s']:.3f} s | clips {report['velocity_clip_steps']}"
+                    f"dropped {report['dropped_wall_s']:.3f} s | clips {report['velocity_clip_steps']} | "
+                    f"basin contact ticks {report['basin_contact_steps']}"
                 )
-                logger.info(status)
+                frames = frame - report_frame
+                logger.info("%s | sand %.1f ms step, %.1f ms publish per frame",
+                            status, sand_step_total / frames, sand_publish_total / frames)
+                sand_step_total = sand_publish_total = 0.0
                 if depth_mapping.window:
                     depth_mapping.control_status.text = status + " | B / R: reset"
                 report_start, report_frame, report_samples = now, frame, depth_mapping.sample_count
             if args.snapshot and frame == min(args.frames or 120, 120):
                 save_snapshot(app, viewport, args.snapshot)
+        if sand is not None:
+            from hydraulic_motion import percentiles
+
+            logger.info("Sand timing (ms): step=%s, publish=%s", percentiles(sand_step_ms), percentiles(sand_publish_ms))
         if live and worker is None:
             (args.depth_out / "sensor_rates.json").write_text(json.dumps(live.report(), indent=2) + "\n")
         if depth_mapping is not None:

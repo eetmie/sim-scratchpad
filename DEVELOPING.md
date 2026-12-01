@@ -269,31 +269,57 @@ independently of rendering and mapping. Losing the upstream joystick stream whil
 the mapper continued running produced neutral after about half a second.
 [Launch commands and ROS interfaces](ros2/LATEST.md#headless-gamepad-teleop)
 
-## Adding simulated sand
+## Simulated sand in the calibrated room
 
-The calibrated room viewer currently observes a static Gaussian scan. The
-Newton soil simulation in `sensor_demo/` is a separate demo; it is not yet wired
-into that viewer. Start soil changes in `sensor_demo/soil.py` and
-`sensor_demo/surface.py`; see [SOIL_MODEL.md](sensor_demo/SOIL_MODEL.md).
+The room scan contains a cut-out at the measured pit. The saved stage fills it
+with a textured sand mesh. In gamepad and replay modes, `scene_sand.py` steps the
+shared Warp solver from the applied bucket pose using model ticks or recorded
+timestamps. It publishes resting sand and moving grains before camera capture
+while the timeline stays paused. A pose reset or replay wrap refills the pit
+and clears the map. The map clear control preserves the dig.
 
-The integration boundary is the rendered scene. Publish the evolving sand
-surface into the stage before depth capture, and keep sand, camera and robot
-poses on the same simulation step. Both calibrated cameras should observe that
-surface through the existing depth/masking/FastDEM path. Keep direct soil-grid
-ground truth separate from sensor-derived heightmaps. The existing ground-truth
-soil publisher is described in [sensor_demo/README.md](sensor_demo/README.md).
+Both calibrated cameras observe the rendered surface through the existing
+depth, masking and FastDEM path. The soil grid is separate ground truth.
+`--ground-z` (−0.0245 m in the default profile) sets the map datum. The solver
+supports spills on the fitted carpet plane recorded in
+`assets/sand/sand_pit_fit.json`. Gamepad caps sand catch-up at 50 ms per frame
+and uses up to three solver ticks. Replay uses the recorded pose timestamps
+and the 120 Hz solver sweep. The viewer logs sand step and publish timings
+during gamepad runs and at shutdown. See [SOIL_MODEL.md](sensor_demo/SOIL_MODEL.md).
 
-The scanned sand remains visible geometry until explicitly replaced or masked;
-adding a dynamic surface alone cannot reveal excavated holes hidden by the
-original scan. Decide how to replace that region during integration. Also keep
-the registered ground reference consistent (`--ground-z`, currently -0.0245 m
-for the calibrated replay), instead of assuming the separate soil demo's origin.
+The cut-out USDZ and its registration matrix are a matched pair. The stage
+includes the open basin and a hidden carpet collider with a hole. Keep the
+texture and calibration records in `assets/sand/` with the scene. The Warp
+solver uses the contacted cell for terrain normals, damps slip between compressed
+grains, and initializes to the configured ground height. It limits activation
+to the swept bucket region, skips inactive particle uploads, and reuses kernel
+launches when the gamepad timestep varies.
+
+The saved and runtime sand meshes use indexed face-varying UVs. Moving grains
+use a texture-free point material to avoid the RTX 6.2 uniform-texcoord error.
+The launcher preloads the Warp module and publishes the compact surface and
+grains once before each capture that needs an update. During digging this work
+can reduce IR cadence while the independent 100 Hz controller and 5 Hz maps
+continue. The five-second live log includes basin contact ticks and separate
+sand step and publication timings.
+
+Partial basin contacts feed the actual constrained joint velocity back to the
+hydraulic model. Carriage rocking is deferred until the sandbox has a contact-aware
+rocking model. The Windows launcher and the matching Pixi ROS settings are
+documented in [Windows sandbox setup](ros2/LATEST.md#windows-sandbox-setup).
+The Windows ROS teleop launch invokes the mapper with the active Python
+interpreter, and the mapper shuts down its node cleanly on Ctrl+C.
 
 The gamepad viewer uses the external learned arm and slew forward models as
 free-space dynamics, integrating at 100 Hz on a CPU worker and applying snapshots
-to USD before camera capture. It does not run PhysX. The released arm model's
-carriage pitch is applied after bearing yaw, with the rocking asset's +/-3 degree
-limit. All model channels and the 10 ms training timestep are checked at load.
+to USD before camera capture. Each proposed control step checks swept convex hulls
+of the lift boom, tilt boom, tool body and bucket against the sloping basin bottom
+and 10 mm wooden rim. Blocked joints stop and can reverse. This kinematic hard
+stop also applies to direct speeds and headless ROS teleop. Sandbox teleop holds
+the carriage at its initial pitch. The free-space model's predicted rocking can
+drift to the asset's pitch limit after basin contact, outside the pitch range in
+the training recordings, and slow the lift response. All model channels and the
+10 ms training timestep are checked at load.
 Model source, weights and licenses stay in the actuator checkout.
 
 Run `python tools/benchmark_gamepad.py` in the Isaac Lab environment to check

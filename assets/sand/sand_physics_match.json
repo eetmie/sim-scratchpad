@@ -1,0 +1,123 @@
+{
+  "kind": "Visual material fit to a recorded scoop; coefficients are model settings, not measured material properties",
+  "reference": {
+    "video": "C:/Users/sh25016/Documents/heightmap_tests_complete/videos/observation.images.cam2/chunk-000/file-000.mp4",
+    "requested_time_s": 212.0,
+    "replayed_video_window_s": [
+      209.33333333333334,
+      224.33333333333334
+    ],
+    "episode": 3,
+    "motion_registration": {
+      "source_video_start_s": 209.33333333333334,
+      "source_episode": 3,
+      "fps": 30,
+      "registration_matrix": [
+        [
+          0.8878396096476305,
+          0.46015304795333384,
+          0.0,
+          0.0
+        ],
+        [
+          -0.46015304795333384,
+          0.8878396096476305,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -0.01144526049516252,
+          1.0
+        ]
+      ],
+      "yaw_offset_deg": 27.39698384748869,
+      "height_offset_m": -0.01144526049516252,
+      "max_ik_position_error_m": 0.00030547684358290855,
+      "note": "Recorded motion rigidly registered to the existing pit; CAD IK also removes small IMU roll/pitch inconsistencies."
+    }
+  },
+  "observations": [
+    "Real cut retains steep, narrow edges after lifting",
+    "Carried material stays compact with limited shedding"
+  ],
+  "before": {
+    "config": {
+      "cell": 0.005,
+      "size": 2.4,
+      "floor": -0.10884355163729506,
+      "ground": -0.10884355163729506,
+      "capacity": 12000,
+      "substeps": 4,
+      "iterations": 4,
+      "friction": 0.7,
+      "cohesion": 0.0,
+      "repose": 34.0,
+      "settle_seconds": 0.15,
+      "settle_speed": 0.15,
+      "bucket_margin": 0.003
+    },
+    "metrics": {
+      "cpu_step_median_ms": 193.29055799789785,
+      "cpu_step_p95_ms": 285.5722134008829,
+      "peak_active_parcels": 11985,
+      "sampled_pool_full_count": 28,
+      "final_carried_ml": 393.7031850971197,
+      "final_cut_depth_mm": 44.4444465637207,
+      "max_absolute_volume_error_ml": 0.0002147769288807222
+    }
+  },
+  "after": {
+    "config": {
+      "cell": 0.006,
+      "size": 2.4,
+      "floor": -0.10884355163729506,
+      "ground": -0.10884355163729506,
+      "capacity": 12000,
+      "substeps": 4,
+      "iterations": 4,
+      "friction": 0.95,
+      "cohesion": 0.8,
+      "repose": 58.0,
+      "settle_seconds": 0.15,
+      "settle_speed": 0.15,
+      "bucket_margin": 0.003
+    },
+    "metrics": {
+      "cpu_step_median_ms": 133.00639549925108,
+      "cpu_step_p95_ms": 270.66082429864764,
+      "peak_active_parcels": 11587,
+      "sampled_pool_full_count": 0,
+      "final_carried_ml": 437.75871897583653,
+      "final_cut_depth_mm": 54.25008010864258,
+      "max_absolute_volume_error_ml": 2.3375735375141815e-05
+    }
+  },
+  "cpu_median_step_reduction_percent": 31.188363840980994,
+  "method": "Same registered bucket trajectory at 120 Hz through the project soil solver; CPU geometry projections for visual review",
+  "performance_limits": "Single CPU replay runs; concurrent machine activity was not controlled. No native GPU or rendered FPS claim.",
+  "validation": {
+    "tests_passed": 88,
+    "carry_and_dump": "Dry and tuned material both pass the lift, release, settling and volume-conservation test",
+    "comparison": "../../logs/real_sand_calibration/digging_comparison.mp4",
+    "test_log": "../../logs/real_sand_calibration/tests.log"
+  },
+  "live_capture": {
+    "status": "failed",
+    "error": "Isaac USD fatal: attempted member lookup on NULL TfWeakPtr<SdfLayer>",
+    "temporary_startup_hook_removed": true,
+    "gpu_benchmark_result_available": false
+  },
+  "limitations": [
+    "The real reference is monocular IR, so force response and material coefficients are not identified quantitatively",
+    "The bucket remains a prescribed shell with no soil force feedback to the excavator",
+    "Six millimeter simulation parcels represent bulk sand; they are not individual physical grains"
+  ]
+}

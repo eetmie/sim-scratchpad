@@ -41,6 +41,7 @@ def main():
         return
     if remaining:
         parser.error(f"Unrecognized arguments: {remaining}")
+    from basin_contact import BasinContact
     from hydraulic_motion import HydraulicMotion, MotionWorker, SceneJoints
 
     from pxr import Usd
@@ -48,9 +49,10 @@ def main():
     stage = Usd.Stage.Open(str(Path(__file__).resolve().parents[1] / "demo_env.usd"), load=Usd.Stage.LoadNone)
     stage.Load("/World/excavator_bucket")
     rig = SceneJoints(stage)
+    contact = BasinContact(rig)
     results = []
     for fps in (60, 10, 2):
-        worker = MotionWorker(HydraulicMotion(rig.initial, rig.limits))
+        worker = MotionWorker(HydraulicMotion(rig.initial, rig.limits, contact=contact))
         started = time.perf_counter()
         worker.start()
         try:

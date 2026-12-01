@@ -9,6 +9,47 @@ Isaac/USD imports; `viewer_scene.py` reads USD and optional calibrated grayscale
 `map_contract.py` contains ROS-free array/time conversions. Isaac's bridge supplies its
 ROS runtime. The operator's RViz terrain button is a small panel built on the RViz machine.
 
+## Windows sandbox setup
+
+The tested machine uses Isaac Lab at `C:\IsaacLab`, its Isaac Sim 6.2 Python
+environment, the robot checkout at `%USERPROFILE%\Documents\kaivuriprokkis`,
+and the actuator checkout at `%USERPROFILE%\Documents\Isaac-hydraulic-actuator`.
+Fetch the cut-out USDZ with Git LFS and build the pinned Windows FastDEM adapter
+if it is missing. In the scratchpad root, run `run_isaac_ros.bat` from CMD.
+The batch file uses those checkout paths and launches through Isaac Lab's
+`uv` environment. Run the build command once when the adapter is missing.
+
+```cmd
+uv run --no-sync --with cmake --with ninja python build_fastdem.py --llvm-mingw --robot-repo "%USERPROFILE%\Documents\kaivuriprokkis"
+run_isaac_ros.bat
+```
+
+The launcher selects Isaac's bundled Jazzy DLLs and Python modules before Kit
+starts. It prepends the Jazzy library directory to `PATH` and uses Fast DDS,
+domain 42, `SUBNET` discovery, and the `LARGE_DATA` transport. This avoids
+Kit falling back to Humble with unresolved ROS DLLs. Start the simulator from
+a regular CMD and use a separate Pixi Jazzy shell for ROS tools.
+
+In that Pixi shell, use the same settings for headless gamepad input or ROS
+diagnostics. The RoboStack Jazzy desktop environment on the test machine
+already supplies `joy/game_controller_node`.
+
+```cmd
+set "ROS_DOMAIN_ID=42"
+set "ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET"
+set "ROS_LOCALHOST_ONLY="
+set "RMW_IMPLEMENTATION=rmw_fastrtps_cpp"
+set "FASTDDS_BUILTIN_TRANSPORTS=LARGE_DATA"
+cd /d "%USERPROFILE%\eetunversio\sim-scratchpad"
+ros2 launch ./ros2/teleop.launch.py
+```
+
+For direct Kit gamepad input in a window, use the launcher command from
+`run_isaac_ros.bat` in a CMD with its environment settings and omit
+`--headless`. Kit reads the controller locally in windowed gamepad mode.
+ROS can still report `/joint_states` and `/tf` while `/excavator/command`
+has zero publishers.
+
 ## Ubuntu setup and launch
 
 Use this checkout with its LFS assets and Isaac Lab's existing Python 3.12 / Isaac Sim 6.2
@@ -117,6 +158,7 @@ settings above on both machines. For two machines, enable discovery across the n
 1. On the simulator, in a clean terminal, run `bash ros2/run_latest.sh --headless --mode gamepad --ros-cameras`.
 2. On the operator machine, plug in the controller and run `ros2 launch ./ros2/teleop.launch.py`
    from a terminal with system ROS sourced. The ROS `joy` package provides the SDL game controller driver.
+   On Windows, a ROS Pixi environment without `joy` uses its SDL2 runtime to publish the same stick layout.
 3. In another operator terminal with the same ROS environment, run `ros2 launch ./ros2/view_latest.launch.py`.
 
 Left stick X controls slew, left Y controls tilt, right Y controls lift and right X controls scoop.

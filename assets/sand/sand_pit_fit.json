@@ -1,0 +1,106 @@
+{
+  "center_xy_m": [
+    0.5167369417714368,
+    0.056699967024014
+  ],
+  "size_xy_m": [
+    0.5344393589769836,
+    0.6302390215610124
+  ],
+  "yaw_degrees": -0.22269140437795298,
+  "fitted_rim_plane": [
+    -0.018406044150753337,
+    -0.01904001697741707,
+    -0.030295659283885567
+  ],
+  "rim_plane": [
+    -0.018406044150753337,
+    -0.01904001697741707,
+    -0.030295659283885567
+  ],
+  "method": "Robust rectangle classifier on deleted vs retained original sand Gaussians at the rim height",
+  "overlap_m": 0.0015,
+  "depth_m": 0.073,
+  "surface_points": 87289,
+  "removed_misclassified": 439,
+  "retained_misclassified": 384,
+  "boundary_error_p95_m": 0.004231270695085487,
+  "old_center_xy_m": [
+    0.5222567916,
+    0.06207849085
+  ],
+  "old_size_xy_m": [
+    0.2967833281,
+    0.3940989673
+  ],
+  "old_yaw_degrees": -0.413084209,
+  "old_rim_plane": [
+    -0.0242576021,
+    -0.018703699,
+    -0.0341574103
+  ],
+  "source_ply": "../gaussiansplat_hole.ply",
+  "source_ply_sha256": "641f5903b4fdfd43c1552fad270c70b348524eae8f6b653ce42f3e6a2dfc22ef",
+  "scan_asset": "../gaussiansplat_hole.usdz",
+  "scan_sha256": "7ae76d14732f6e4cfb22fa1b38bd01928890807ce5d4e136ea6c11634416baa3",
+  "converter": "usd-convert-gsplat 0.2.1; float32, SH degree 3",
+  "gaussian_count": 917519,
+  "previous_gaussian_count": 967247,
+  "newly_removed_gaussians": 49728,
+  "retained_gaussian_array_max_error": 0.0,
+  "retained_to_world": [
+    [
+      0.01796952125492364,
+      1.8756414746449945,
+      -0.03011826227626744,
+      0.0
+    ],
+    [
+      -0.07065366263964333,
+      -0.02942155216546089,
+      -1.8744074762572032,
+      0.0
+    ],
+    [
+      -1.8745522428266967,
+      0.019088889041749508,
+      0.07035949156780089,
+      0.0
+    ],
+    [
+      0.07957752335780105,
+      -0.06302543256603493,
+      -0.0045696502191312945,
+      1.0
+    ]
+  ],
+  "rim_height_rms_m": 0.002391068812221037,
+  "saved_fill_vertices": 13952,
+  "saved_fill_triangles": 27432,
+  "solver_cell_m": 0.005,
+  "grain_texture_texel_size_m": 0.0005,
+  "texture_dimensions": [
+    1069,
+    1261
+  ],
+  "uv_cpu_median_ms": 4.398765500127411,
+  "uv_cpu_p95_ms": 6.910152899945385,
+  "physics_boundary_fix": "Contact normals use the contacted bilinear height cell; the old stencil crossed the pit wall and allowed floor penetration",
+  "room_robot_camera_and_cube_unchanged": true,
+  "backup": "backups/sand_enlargement_20261127_102048",
+  "fit_preview": "sand_fit_preview.png",
+  "measurement_preview": "sand_pit_fit.png",
+  "limitation": "Plane and rectangle approximate the irregular Gaussian rim. Boundary mismatch p95 is 4.2 mm; live RTX rendering and GPU FPS were not available.",
+  "outside_support": {
+    "floor_plane": [
+      -0.037432980162641516,
+      -0.014878385337558447,
+      -0.08865694398865069
+    ],
+    "rim_band_width_m": 0.01,
+    "floor_fit_inliers": 31638,
+    "floor_fit_rms_m": 0.0015500207218088662,
+    "floor_fit_method": "RANSAC plus least squares on green carpet Gaussians within 1.2 m of the basin",
+    "behavior": "Sand beyond the wooden lip falls to the carpet plane. Rendering does not bridge the hard support step."
+  }
+}

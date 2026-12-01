@@ -130,14 +130,15 @@ for a stationary scene, or `--replay PATH` for another saved motion.
 
 Gamepad mode loads the arm and slew MLPs from the sibling `Isaac-hydraulic-actuator`
 checkout; set `--actuator-repo PATH` or `HYDRAULIC_ACTUATOR_REPO` elsewhere. The
-arm model includes carriage pitch. Left stick X/Y controls slew/tilt, right stick
+live sandbox holds the carriage level. Left stick X/Y controls slew/tilt, right stick
 Y/X controls lift/bucket, and B or keyboard R resets pose, model history and maps.
 `--nodynamics` uses direct joint speeds. Replay always reproduces saved poses exactly.
 
 The models run on a separate CPU worker with fixed 10 ms steps. Rendering cannot
 stretch their history timestep; long scheduling stalls are reported as dropped
-wall time. Motion is integrated into USD for free-space operation; contact and
-digging loads are not modeled. The live panel targets 30 Hz for both IR views
+wall time. In gamepad and ROS teleop, the arm and bucket stop at the sandbox
+bottom and wooden borders. The sand still deforms under the bucket. The hydraulic
+models predict free-space motion and receive the constrained joint state. The live panel targets 30 Hz for both IR views
 and 5 Hz for both maps. Each map uses the IR exposure's applied robot pose.
 The panel reports the achieved rates independently. `control_performance.json`
 under `--depth-out` includes the measured sensor periods and hydraulic timing.

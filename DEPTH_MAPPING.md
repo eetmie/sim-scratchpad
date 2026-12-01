@@ -116,8 +116,9 @@ The live loop also avoids a duplicate viewport render when Replicator captures.
 
 ## Fidelity limits
 
-This is ideal rendered depth from the static Gaussian room scan and live CAD
-geometry. It does not reproduce passive-stereo matching failures, RealSense
+The launcher renders ideal depth from the registered room scan, CAD geometry
+and the sand surface. The surface evolves in gamepad and launcher replay modes.
+The depth model does not reproduce passive-stereo matching failures, RealSense
 disparity shift/noise, IR material response or the recording's empirical depth
 correction. The mapper itself uses the robot's FastDEM Kalman estimator,
 ray clearing and arm-view rejection. Simulated depth remains ideal; recorded real

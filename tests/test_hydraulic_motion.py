@@ -2,6 +2,8 @@
 
 import time
 from pathlib import Path
+from threading import Event
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -92,6 +94,30 @@ def test_limit_contact_has_zero_velocity_and_reset_clears_state():
         motion.step([float("nan")] * 4)
 
 
+def test_partial_basin_contact_reports_the_velocity_used_by_the_model():
+    class Floor:
+        def limit(self, position, target):
+            result = target.copy()
+            result[1] = min(result[1], 0.002)
+            return result
+
+    motion = HydraulicMotion(np.zeros(5), np.array([[-1, 1]] * 5), dynamics=False, contact=Floor())
+    def predict_velocity(position, velocity, valves):
+        assert position[3] == velocity[3] == 0
+        return np.r_[0.5 * valves, -0.5]
+
+    motion.models = [(SimpleNamespace(predict_velocity=predict_velocity), [1, 2, 3, 4])]
+    motion.step([0, 1, 0, 0])
+    assert motion.position[4] == motion.velocity[4] == 0
+    assert motion.position[1] == pytest.approx(0.002)
+    assert motion.velocity[1] == pytest.approx(0.002 / DT)
+    motion.step([0, 1, 0, 0])
+    assert motion.velocity[1] == 0
+    motion.step([0, -1, 0, 0])
+    assert motion.position[1] < 0.002
+    assert motion.velocity[1] == pytest.approx(-0.5)
+
+
 def test_worker_advances_while_main_thread_waits_for_a_slow_frame():
     motion = HydraulicMotion(np.zeros(5), np.array([[-10, 10]] * 5), dynamics=False)
     worker = MotionWorker(motion)
@@ -99,12 +125,39 @@ def test_worker_advances_while_main_thread_waits_for_a_slow_frame():
     worker.start()
     try:
         time.sleep(0.35)  # no render/input callbacks during this interval
-        state = worker.sample([1, 0, 0, 0])
+        state, motion_time = worker.sample_timed([1, 0, 0, 0])
     finally:
         worker.close()
     assert state[0] > 0.08  # at least ten updates, not one update per render
+    assert state[0] == pytest.approx(motion_time * 0.8)
     assert worker.error is None
     assert motion.position[0] == pytest.approx(motion.steps * DT * 0.8)
+
+
+def test_worker_returns_reset_pose_while_the_model_is_resetting(monkeypatch):
+    motion = HydraulicMotion(np.zeros(5), np.array([[-10, 10]] * 5), dynamics=False)
+    motion.step([1, 0, 0, 0])
+    worker = MotionWorker(motion)
+    resetting, resume = Event(), Event()
+    reset_model = motion.reset
+
+    def wait_to_reset():
+        resetting.set()
+        assert resume.wait(2)
+        reset_model()
+
+    monkeypatch.setattr(motion, "reset", wait_to_reset)
+    position, motion_time = worker.sample_timed(reset=True)
+    np.testing.assert_array_equal(position, motion.initial)
+    worker.start()
+    try:
+        assert resetting.wait(2)
+        position, pending_time = worker.sample_timed()
+        assert pending_time == motion_time
+        np.testing.assert_array_equal(position, motion.initial)
+    finally:
+        resume.set()
+        worker.close()
 
 
 def test_worker_reports_model_failure():

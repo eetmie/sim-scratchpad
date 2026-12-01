@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Gamepad -> /excavator/command, the same topic a VLA would publish. Sim and robot.
 
-Needs the joy package's game_controller_node (SDL axis order); teleop.launch.py starts both:
+Consumes Joy in SDL axis order. The launch file starts the driver and this mapper:
     ros2 launch scripts/sim-scratchpad/ros2/teleop.launch.py
 
 ISO excavator layout: left stick X swing, left stick Y arm (tilt), right stick X bucket, right stick Y boom (lift).
@@ -15,6 +15,7 @@ import sys
 
 import rclpy
 from rclpy.clock import Clock, ClockType
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Joy
@@ -62,7 +63,14 @@ class TeleopJoy(Node):
 
 def main():
     rclpy.init()
-    rclpy.spin(TeleopJoy())
+    node = TeleopJoy()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ Record a demo: ros2 bag record /excavator/command /joint_states /tf /tf_static /
 """
 
 import os
+import sys
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
@@ -28,7 +29,8 @@ def generate_launch_description():
                 remappings=[("joy", joy)],
             ),
             Node(
-                executable=os.path.join(HERE, "teleop_joy.py"),
+                executable=sys.executable,
+                arguments=[os.path.join(HERE, "teleop_joy.py")],
                 name="teleop_joy",
                 output="screen",
                 remappings=[("joy", joy), ("/excavator/command", command)],

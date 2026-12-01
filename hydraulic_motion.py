@@ -1,7 +1,7 @@
 """Fixed-rate hydraulic motion and USD joint kinematics for the sensor demo.
 
 The external project's learned forward models are the free-space dynamics. USD
-receives their integrated state; this does not simulate contact or hydraulic load.
+receives their integrated state after joint limits and optional basin hard stops.
 Only the main thread touches USD or Kit input. The worker owns model history.
 """
 
@@ -43,14 +43,15 @@ def load_source(path, name):
 class HydraulicMotion:
     """Authoritative state: slew, lift, tilt, tool, carriage pitch, in USD radians."""
 
-    def __init__(self, initial, limits, *, dynamics=True, repo=None):
+    def __init__(self, initial, limits, *, dynamics=True, repo=None, contact=None):
         self.initial = np.asarray(initial, dtype=np.float64).copy()
         self.limits = np.asarray(limits, dtype=np.float64)
         if self.initial.shape != (5,) or self.limits.shape != (5, 2):
             raise ValueError("Expected five motion channels and five joint limits")
+        self.contact = contact
         self.models, self.guard = [], None
         self.inference_ms = deque(maxlen=10000)
-        self.steps = self.velocity_clips = self.limit_hits = 0
+        self.steps = self.velocity_clips = self.limit_hits = self.basin_contact_steps = 0
         self.peak_raw_velocity = 0.0
         if dynamics:
             repo = actuator_checkout(repo)
@@ -102,16 +103,27 @@ class HydraulicMotion:
         self.inference_ms.append((time.perf_counter() - started) * 1000)
         if not np.isfinite(velocity).all():
             raise FloatingPointError(f"Non-finite hydraulic prediction at step {self.steps}: {velocity}")
+        if self.contact is not None:
+            # shortcut: hold the base pitch fixed until a contact-aware rocking model is available.
+            velocity[4] = 0.0
         self.peak_raw_velocity = max(self.peak_raw_velocity, float(np.max(np.abs(velocity))))
         self.velocity_clips += int(np.any(np.abs(velocity) > 2.0))
         velocity = np.clip(velocity, -2.0, 2.0)  # same bound as the actuator project's demo
         if self.guard is not None:
             velocity[1:4] = self.guard.apply(self.position[1:4], velocity[1:4], command[1:4])
         proposed = self.position + DT * velocity
-        self.position = np.clip(proposed, self.limits[:, 0], self.limits[:, 1])
-        hit = proposed != self.position
-        self.limit_hits += int(np.any(hit))
-        self.velocity = np.where(hit, 0, velocity)
+        target = np.clip(proposed, self.limits[:, 0], self.limits[:, 1])
+        at_limit = proposed != target
+        self.limit_hits += int(np.any(at_limit))
+        self.velocity = np.where(at_limit, 0, velocity)
+        if self.contact is not None:
+            accepted = self.contact.limit(self.position, target)
+            blocked = accepted != target
+            self.basin_contact_steps += int(np.any(blocked))
+            # Feed the learned model the motion actually made during a partial contact step.
+            self.velocity[blocked] = (accepted[blocked] - self.position[blocked]) / DT
+            target = accepted
+        self.position = target
         self.steps += 1
         return self.position.copy()
 
@@ -125,6 +137,7 @@ class MotionWorker:
         self.lock, self.stop = threading.Lock(), threading.Event()
         self.command = np.zeros(4)
         self.position = motion.position.copy()
+        self.position_tick = motion.steps
         self.reset_pending = False
         self.error = None
         self.dropped_s = 0.0
@@ -156,6 +169,8 @@ class MotionWorker:
                     due = now - 0.25
                 with self.lock:
                     command, reset = self.command.copy(), self.reset_pending
+                    if reset:
+                        self.position = self.motion.initial.copy()
                     self.reset_pending = False
                 if reset:
                     self.motion.reset()
@@ -163,7 +178,8 @@ class MotionWorker:
                 # Check network command freshness on every control tick, even during a render stall.
                 position = self.motion.step(self.valve_source() if self.valve_source is not None else command)
                 with self.lock:
-                    self.position = position
+                    if not self.reset_pending:
+                        self.position, self.position_tick = position, self.motion.steps
                 due += DT
         except BaseException as error:
             self.error = error
@@ -171,13 +187,18 @@ class MotionWorker:
             self.finished = time.perf_counter()
 
     def sample(self, command=None, reset=False):
+        return self.sample_timed(command, reset)[0]
+
+    def sample_timed(self, command=None, reset=False):
+        """Read the pose and its model time from the same worker snapshot."""
         if self.error is not None:
             raise RuntimeError("Hydraulic control worker failed") from self.error
         with self.lock:
             if command is not None:
                 self.command = np.asarray(command, dtype=np.float32).copy()
             self.reset_pending |= reset
-            return self.motion.initial.copy() if self.reset_pending else self.position.copy()
+            position = self.motion.initial if self.reset_pending else self.position
+            return position.copy(), self.position_tick * DT
 
     def close(self):
         self.stop.set()
@@ -199,6 +220,7 @@ class MotionWorker:
             "scheduling_lateness_ms": percentiles(self.lateness_ms),
             "velocity_clip_steps": self.motion.velocity_clips,
             "joint_limit_steps": self.motion.limit_hits,
+            "basin_contact_steps": self.motion.basin_contact_steps,
             "peak_raw_velocity_rad_s": self.motion.peak_raw_velocity,
             "error": repr(self.error) if self.error else None,
         }
@@ -253,9 +275,8 @@ class SceneJoints:
                 )
             self.joints.append((parent, child, frames[0], np.linalg.inv(frames[1]), axis, index))
 
-    def transforms(self, position):
+    def world_transforms(self, position):
         world = {f"{self.root}/lower_carriage": self.base}
-        result = {}
         for parent, child, parent_frame, child_inverse, axis, index in self.joints:
             rotation = np.eye(4)
             if index is not None:
@@ -264,8 +285,11 @@ class SceneJoints:
                     # Rocking asset: bearing yaw -> roll (zero) -> pitch -> upper carriage.
                     rotation[:3, :3] @= Rotation.from_euler("y", position[4]).as_matrix()
             world[child] = world[parent] @ parent_frame @ rotation @ child_inverse
-            result[child] = (self.root_inverse @ world[child]).T
-        return result
+        return world
+
+    def transforms(self, position):
+        world = self.world_transforms(position)
+        return {child: (self.root_inverse @ world[child]).T for _, child, *_ in self.joints}
 
     def apply(self, position):
         from scene_motion import apply_transforms

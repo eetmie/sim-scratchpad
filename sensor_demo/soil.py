@@ -113,14 +113,17 @@ def predict(
 
 @wp.func
 def terrain_normal(height: wp.array2d(dtype=float), p: wp.vec3, origin: float, cell: float, floor: float):
-    dx = wp.vec3(0.5 * cell, 0.0, 0.0)
-    dy = wp.vec3(0.0, 0.5 * cell, 0.0)
-    gx = (
-        terrain_height(height, p + dx, origin, cell, floor) - terrain_height(height, p - dx, origin, cell, floor)
-    ) / cell
-    gy = (
-        terrain_height(height, p + dy, origin, cell, floor) - terrain_height(height, p - dy, origin, cell, floor)
-    ) / cell
+    # Differentiate the contacted bilinear cell; sampling across a nearby wall tilts the flat floor's normal.
+    f = (p[0] - origin) / cell - 0.5
+    g = (p[1] - origin) / cell - 0.5
+    if f < 0.0 or g < 0.0 or f > float(height.shape[1] - 1) or g > float(height.shape[0] - 1):
+        return wp.vec3(0.0, 0.0, 1.0)
+    f = wp.clamp(f, 0.0, float(height.shape[1] - 1) - 0.001)
+    g = wp.clamp(g, 0.0, float(height.shape[0] - 1) - 0.001)
+    i, j = int(f), int(g)
+    a, b = f - float(i), g - float(j)
+    gx = ((1.0 - b) * (height[j, i + 1] - height[j, i]) + b * (height[j + 1, i + 1] - height[j + 1, i])) / cell
+    gy = ((1.0 - a) * (height[j + 1, i] - height[j, i]) + a * (height[j + 1, i + 1] - height[j, i + 1])) / cell
     return wp.normalize(wp.vec3(-gx, -gy, 1.0))
 
 
@@ -299,10 +302,23 @@ def finish(
         velocity = 0.999 * (x[i] - old[i] - contact_shift[i]) / dt
         energy = wp.length_sq(incoming_velocity[i])
         count = float(1.0)
+        friction_delta = wp.vec3(0.0)
         for j in wp.hash_grid_query(grid, x[i], radius[i] + 1.1 * max_radius):
             if j != i and active[j] != 0 and wp.length(x[i] - x[j]) < 1.1 * (radius[i] + radius[j]):
                 energy += wp.length_sq(incoming_velocity[j])
                 count += 1.0
+                separation = x[i] - x[j]
+                distance = wp.length(separation)
+                penetration = radius[i] + radius[j] - distance
+                if penetration > 0.0 and distance > 1e-7:
+                    normal = separation / distance
+                    neighbor_velocity = 0.999 * (x[j] - old[j] - contact_shift[j]) / dt
+                    relative = velocity - neighbor_velocity
+                    tangent = relative - wp.dot(relative, normal) * normal
+                    pressure = wp.max(penetration / dt, wp.max(-wp.dot(relative, normal), 0.0))
+                    friction_delta += 0.5 * tangent * wp.min(1.0, mu * pressure / wp.max(wp.length(tangent), 1e-7))
+        # Resist shear only through compressed contacts; free grains retain their inertia.
+        velocity -= friction_delta / wp.max(1.0, 0.25 * (count - 1.0))
         budget = wp.sqrt(energy / count)
         if wp.length_sq(ground_normal[i]) > 0.0:
             velocity = inelastic_velocity(velocity, ground_normal[i], mu)
@@ -363,7 +379,7 @@ class Soil:
             wp.array(indices, dtype=int, device=device),
         )
         self.plan_dt = None
-        self.reset()
+        self.reset(top=c.ground)
 
     def reset(self, top=0.015, stamp=None):
         """Refill the pit up to ``top`` (scalar or per-cell heights [m]) and clear the ground; see ``restamp``."""
@@ -452,14 +468,15 @@ class Soil:
         bounds = np.vstack((current, previous))
         pad = max(c.bucket_margin + 0.535 * c.cell, 0.75 * c.cell)
         lo, hi = bounds.min(axis=0) - pad, bounds.max(axis=0) + pad
-        region = (
-            (self.cx >= lo[0])
-            & (self.cx <= hi[0])
-            & (self.cy >= lo[1])
-            & (self.cy <= hi[1])
-            & (self.height > np.maximum(lo[2], self.base) + 1.0e-6)
-        )
-        ys, xs = np.nonzero(region)
+        x_centers, y_centers = self.cx[0], self.cy[:, 0]
+        x0, x1 = x_centers.searchsorted(lo[0]), x_centers.searchsorted(hi[0], side="right")
+        y0, y1 = y_centers.searchsorted(lo[1]), y_centers.searchsorted(hi[1], side="right")
+        window = np.s_[y0:y1, x0:x1]
+        ys, xs = np.nonzero(self.height[window] > np.maximum(lo[2], self.base[window]) + 1.0e-6)
+        if not len(xs):
+            return False
+        xs += x0
+        ys += y0
         free = np.flatnonzero(self.active == 0)
         cursor = 0
         # Process columns nearest the tool first if the bounded pool fills up.
@@ -590,10 +607,10 @@ class Soil:
         old_active = self.active != 0
         start = pose if self.previous_pose is None else self.previous_pose
         changed = self._activate(pose)
-        self.height_wp.assign(self.height)
-        if changed:
-            self._upload_particles()
         if self.active.any():
+            self.height_wp.assign(self.height)
+            if changed:
+                self._upload_particles()
             self.contact_stats.zero_()
             self.raw_speed.zero_()
             self.poses_wp.assign(np.stack((start, pose)))
@@ -618,17 +635,24 @@ class Soil:
         self.previous_pose = pose.copy()
 
     def _simulate(self, dt):
-        # Packing kernel arguments in Python cost more than the GPU work; record the launches once per dt.
-        if self.plan_dt != dt:
-            self.plan, self.plan_dt = self._plan(dt), dt
+        # Live frame intervals vary. Reuse the launches and update only the timestep parameters.
+        if self.plan_dt is None:
+            self.plan, self.timed_launches = self._plan(dt)
+        elif self.plan_dt != dt:
+            for command, index in self.timed_launches:
+                command.set_param_at_index(index, dt / self.cfg.substeps)
+        self.plan_dt = dt
         for run in self.plan:
             run()
 
     def _plan(self, dt):
-        plan = []
+        plan, timed_launches = [], []
 
-        def record(kernel, dim, inputs, device):
-            plan.append(wp.launch(kernel, dim, inputs, device=device, record_cmd=True).launch)
+        def record(kernel, dim, inputs, device, *, dt_index=None):
+            command = wp.launch(kernel, dim, inputs, device=device, record_cmd=True)
+            plan.append(command.launch)
+            if dt_index is not None:
+                timed_launches.append((command, dt_index))
 
         sub_dt = dt / self.cfg.substeps
         for s in range(self.cfg.substeps):
@@ -648,6 +672,7 @@ class Soil:
                     self.incoming_velocity,
                 ],
                 device=self.device,
+                dt_index=4,
             )
             plan.append(lambda: self.grid.build(self.x, 2.2 * self.cfg.cell))
             for _ in range(self.cfg.iterations):
@@ -718,8 +743,9 @@ class Soil:
                     self.cfg.cell * 0.535,
                 ],
                 device=self.device,
+                dt_index=4,
             )
-        return plan
+        return plan, timed_launches
 
     def render_height(self, height=None):
         """Common render surface used by both the grid mesh and particle reconstruction."""
