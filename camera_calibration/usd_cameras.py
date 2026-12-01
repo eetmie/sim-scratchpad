@@ -25,13 +25,10 @@ LUMA_RESPONSE = "irCalibration:lumaResponse"
 MOUNT_OP = "xformOp:transform:irCalibration"
 
 
-def sensor_camera(stage, path):
-    """Create an internal render camera outside the Kit viewport and Stage camera lists."""
-    from omni.usd import editor
-
+def sensor_camera(stage: Usd.Stage, path: str) -> UsdGeom.Camera:
+    """Lock the calibrated render view against accidental viewport navigation."""
     camera = UsdGeom.Camera.Define(stage, path)
-    editor.set_hide_in_ui(camera.GetPrim(), True)
-    editor.set_hide_in_stage_window(camera.GetPrim(), True)
+    camera.GetPrim().CreateAttribute("omni:kit:cameraLock", Sdf.ValueTypeNames.Bool, custom=False).Set(True)
     return camera
 
 

@@ -18,7 +18,7 @@ cd sim-scratchpad
 uv run --no-sync python build_fastdem.py
 ```
 
-From a clean simulator terminal in this checkout, start Isaac with its 512×512 scene viewport and ROS joystick input. The free Perspective view opens at the saved room overview. The two selectable robot cameras are the locked cabin and boom mounts. The data pipeline creates its calibrated depth and IR views in the session layer and hides them from the viewport menu.
+From a clean simulator terminal in this checkout, start Isaac with its 512×512 scene viewport and ROS joystick input. The free Perspective view opens at the saved room overview. The scene stores the two locked mounts, `cam_cabin` and `cam_boom`. With both sensor streams enabled, the camera menu also shows four locked runtime views. `depth_cabin` and `depth_arm` supply depth to the heightmaps. `preview_ir_cabin` and `preview_ir_arm` supply the grayscale RViz images.
 
 ```bash
 export ROS_DOMAIN_ID=42

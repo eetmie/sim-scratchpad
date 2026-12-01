@@ -420,7 +420,15 @@ def configure_display(args, stage):
     if not args.headless:
         viewport.resolution = (512, 512)  # Kit's Icon preset for the scene viewport.
     if args.camera == "perspective":
+        from omni.kit.viewport.utility.camera_state import ViewportCameraState
+
         viewport.camera_path = "/OmniverseKit_Persp"
+        overview = stage.GetRootLayer().customLayerData["cameraSettings"]["Perspective"]
+        view = ViewportCameraState(viewport=viewport)
+        view.set_position_world(overview["position"], False)
+        view.set_target_world(overview["target"], True)
+        for attribute in ("horizontalAperture", "verticalAperture", "focalLength"):
+            view.usd_camera.GetPrim().GetAttribute(attribute).Set(overview[attribute])
     else:
         from camera_calibration.usd_cameras import cameras
 

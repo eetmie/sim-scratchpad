@@ -194,7 +194,7 @@ class DepthMapping:
         from scipy.spatial.transform import Rotation
 
         import omni.replicator.core as rep
-        from pxr import Sdf, UsdGeom
+        from pxr import Sdf
 
         self.stage = stage
         self.out = out

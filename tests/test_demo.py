@@ -82,6 +82,17 @@ def test_explicit_dataset_session_remains_supported_without_falling_back(tmp_pat
         load_profile(tmp_path, config=DEFAULT_CONFIG)
 
 
+def test_sensor_view_lock_is_authored_in_the_session_layer():
+    from camera_calibration.usd_cameras import sensor_camera
+    from pxr import Usd
+
+    stage = Usd.Stage.CreateInMemory()
+    stage.SetEditTarget(stage.GetSessionLayer())
+    view = sensor_camera(stage, "/depth_cabin")
+    assert view.GetPrim().GetAttribute("omni:kit:cameraLock").Get() is True
+    assert stage.GetRootLayer().GetPrimAtPath(view.GetPath()) is None
+
+
 def test_demo_poses_move_the_scene_and_reset_without_editing_the_asset():
     from camera_calibration.usd_cameras import cameras, describe
     from scipy.spatial.transform import Rotation
