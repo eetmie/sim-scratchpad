@@ -94,6 +94,9 @@ def test_demo_poses_move_the_scene_and_reset_without_editing_the_asset():
     stage.Load("/World/excavator_bucket")
     stage.SetEditTarget(stage.GetSessionLayer())
     rig = cameras(stage)
+    saved_cameras = {p.GetPath() for p in stage.TraverseAll() if p.IsA(UsdGeom.Camera)}
+    assert saved_cameras == {c.GetPath() for c in rig.values()}
+    assert all(c.GetPrim().GetAttribute("omni:kit:cameraLock").Get() is True for c in rig.values())
     frames = load_replay(DEMO_REPLAY)
     assert DEMO_REPLAY.stat().st_size < 128 * 1024
     assert len(frames) == 110 and frames[0]["timestamp_ns"] == 0

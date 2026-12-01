@@ -420,7 +420,7 @@ def configure_display(args, stage):
     if not args.headless:
         viewport.resolution = (512, 512)  # Kit's Icon preset for the scene viewport.
     if args.camera == "perspective":
-        viewport.camera_path = "/default_cam_pose"
+        viewport.camera_path = "/OmniverseKit_Persp"
     else:
         from camera_calibration.usd_cameras import cameras
 

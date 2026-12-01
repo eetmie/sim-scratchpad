@@ -24,16 +24,15 @@ def scaled_camera(info, width):
 
 class IRViews:
     def __init__(self, stage, width=224):
-        from camera_calibration.usd_cameras import author, cameras, describe
+        from camera_calibration.usd_cameras import author, cameras, describe, sensor_camera
 
         import omni.replicator.core as rep
-        from pxr import UsdGeom
 
         self.products, self.images = {}, {}
         for name, source in cameras(stage).items():
             info = scaled_camera(describe(source), width)
             info["prim"] = str(source.GetPrim().GetParent().GetPath()) + f"/preview_ir_{name}"
-            camera = UsdGeom.Camera.Define(stage, info["prim"])
+            camera = sensor_camera(stage, info["prim"])
             camera.CreateClippingRangeAttr().Set(source.GetClippingRangeAttr().Get())
             author(camera, info)
             intr = info["intrinsics"]

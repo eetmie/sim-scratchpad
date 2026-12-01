@@ -25,6 +25,16 @@ LUMA_RESPONSE = "irCalibration:lumaResponse"
 MOUNT_OP = "xformOp:transform:irCalibration"
 
 
+def sensor_camera(stage, path):
+    """Create an internal render camera outside the Kit viewport and Stage camera lists."""
+    from omni.usd import editor
+
+    camera = UsdGeom.Camera.Define(stage, path)
+    editor.set_hide_in_ui(camera.GetPrim(), True)
+    editor.set_hide_in_stage_window(camera.GetPrim(), True)
+    return camera
+
+
 def cameras(stage: Usd.Stage) -> dict[str, UsdGeom.Camera]:
     rig = {}
     for name, link, *_ in DEPTH_CAMERAS:

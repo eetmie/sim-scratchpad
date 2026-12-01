@@ -190,7 +190,7 @@ class DepthMapping:
         config: Path | None = None,
         uncapped: bool = False,
     ):
-        from camera_calibration.usd_cameras import author, cameras, describe
+        from camera_calibration.usd_cameras import author, cameras, describe, sensor_camera
         from scipy.spatial.transform import Rotation
 
         import omni.replicator.core as rep
@@ -245,7 +245,7 @@ class DepthMapping:
             info = describe(camera)
             pose = optical_pose(info["mount"], sensor)
             path = str(camera.GetPrim().GetParent().GetPath()) + f"/depth_{name}"
-            depth_camera = UsdGeom.Camera.Define(stage, path)
+            depth_camera = sensor_camera(stage, path)
             depth_camera.CreateClippingRangeAttr().Set((0.05, 10.0))
             intr = sensor["depth_intrinsics"]
             info.update(
