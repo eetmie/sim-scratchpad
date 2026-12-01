@@ -260,4 +260,16 @@ def test_live_ir_and_maps_share_acquisition_stamps_and_skip_missed_slots():
     assert maps == [exposures[i] for i in [0, 6, 10]]
     assert mapping.capture.call_count == 8
     assert all(c.kwargs == {"with_depth": False} for c in mapping.capture.call_args_list)
-    assert mapping.record_robot_frame.call_count == mapping.show_robot_maps.call_count == 3
+    assert mapping.record_robot_frame.call_count == 3
+
+
+def test_windowed_ros_valves_are_opt_in():
+    from launch_3dgs import parse_arguments
+
+    opts = ["--mode", "gamepad", "--ros"]
+    assert not parse_arguments(opts).ros_teleop
+    args = parse_arguments([*opts, "--ros-teleop"])
+    assert args.ros_teleop and not args.headless
+    for invalid in (["--ros", "--mode", "replay"], ["--mode", "gamepad"]):
+        with pytest.raises(SystemExit):
+            parse_arguments([*invalid, "--ros-teleop"])

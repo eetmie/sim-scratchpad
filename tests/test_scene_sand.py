@@ -11,7 +11,6 @@ from pxr import Usd, UsdGeom, UsdPhysics, UsdShade
 from scene_sand import (
     BUCKET_PATH,
     DEPTH,
-    GAMEPAD_FRAME_DT,
     MAX_FRAME_DT,
     MAT_PATH,
     MAT_THICKNESS,
@@ -51,7 +50,11 @@ def test_saved_enlarged_pit_matches_the_measured_opening_and_runtime():
     ops = UsdGeom.Xformable(scan).GetOrderedXformOps()
     assert [op.GetOpName() for op in ops] == ["xformOp:transform:irRoomRegistration"]
     np.testing.assert_array_equal(np.asarray(ops[0].Get()), fit["retained_to_world"])
-    with (ROOT / "assets/3dgs_40k_1m_sh3.usdz").open("rb") as archive:
+    assert scan.GetAttribute("radiance:sphericalHarmonicsDegree").Get() == 0
+    assert len(scan.GetAttribute("radiance:sphericalHarmonicsCoefficients").Get()) == fit["gaussian_count"]
+    room_file = ROOT / "assets/sand" / fit["scan_asset"]
+    assert room_file.stat().st_size < 50 * 1024**2
+    with room_file.open("rb") as archive:
         assert archive.read(4) == b"PK\x03\x04"
         archive.seek(0)
         assert hashlib.file_digest(archive, "sha256").hexdigest() == fit["scan_sha256"]
@@ -230,7 +233,7 @@ def test_soil_matches_measured_sloping_rim_and_depth():
 
 
 def test_custom_ground_is_used_on_initial_reset():
-    from sensor_demo.soil import Soil, SoilConfig
+    from soil import Soil, SoilConfig
 
     soil = Soil(SoilConfig(cell=0.05, size=2, floor=-0.2, ground=-0.127, capacity=1), device="cpu")
     np.testing.assert_allclose(soil.height[soil.block], -0.127, atol=1e-8)
@@ -375,10 +378,110 @@ def test_drained_pit_hides_the_bed_but_keeps_airborne_grains():
         controller.close()
 
 
+def test_grain_only_publications_skip_the_bed_and_reset_invalidates_it(monkeypatch):
+    from unittest.mock import Mock
+
+    stage, _ = scene()
+    controller = SandController(stage, device="cpu")
+    bed = Mock(wraps=controller._publish_bed)
+    monkeypatch.setattr(controller, "_publish_bed", bed)
+    controller.soil.active[0] = 1
+    controller.soil.radii[0] = 0.003
+    controller.soil.positions[0] = (0.50, 0.0, 0.25)
+    controller.publish()
+    controller.soil.positions[0, 2] += 0.03
+    controller.publish()
+    assert bed.call_count == 1
+    grains = UsdGeom.Points.Get(stage, f"{PIT_PATH}/MovingGrains")
+    np.testing.assert_array_equal(np.asarray(grains.GetPointsAttr().Get())[0], controller.soil.positions[0])
+    controller.soil.version += 1
+    controller.publish()
+    assert bed.call_count == 2
+    controller.reset()
+    assert not len(grains.GetPointsAttr().Get())
+    controller.publish()
+    assert bed.call_count == 3
+    controller.close()
+
+
+@pytest.mark.parametrize("at_grid_edge", (False, True))
+def test_cropped_bed_matches_full_grid_vertices_normals_and_topology(at_grid_edge):
+    stage, _ = scene()
+    controller = SandController(stage, device="cpu")
+    soil = controller.soil
+    if at_grid_edge:
+        soil.height[:] = soil.base
+        soil.height[-1, :3] += (0.009, 0.004, 0.001)
+    else:
+        soil.height[soil.block & (soil.cx < 0.52)] -= 0.06
+    height = soil.render_height()
+    height[controller._support_edges] = soil.height[controller._support_edges]
+    points, indices, normals = soil.mesh(height)
+    faces = indices.reshape(-1, 3)
+    occupied = soil.height.ravel() - soil.base.ravel() > 1e-6
+    faces = faces[occupied[faces].any(axis=1)]
+    threshold = 2 * soil.cfg.cell
+    crosses_step = np.ptp(soil.base.ravel()[faces], axis=1) > threshold
+    spans_gap = np.ptp(points[faces, 2], axis=1) > threshold
+    used, remapped = np.unique(faces[~(crosses_step & spans_gap)].ravel(), return_inverse=True)
+    controller.publish()
+    mesh = UsdGeom.Mesh.Get(stage, f"{PIT_PATH}/Sand")
+    np.testing.assert_array_equal(np.asarray(mesh.GetPointsAttr().Get()), points[used])
+    np.testing.assert_array_equal(np.asarray(mesh.GetNormalsAttr().Get()), normals[used])
+    np.testing.assert_array_equal(np.asarray(mesh.GetFaceVertexIndicesAttr().Get()), remapped.ravel())
+    controller.close()
+
+
+def test_changing_hole_spill_and_rim_bridge_match_a_fresh_publication():
+    stage, _ = scene()
+    controller = SandController(stage, device="cpu")
+    reference_stage, _ = scene()
+    reference = SandController(reference_stage, device="cpu")
+    soil = controller.soil
+    mesh = UsdGeom.Mesh.Get(stage, f"{PIT_PATH}/Sand")
+    expected = UsdGeom.Mesh.Get(reference_stage, f"{PIT_PATH}/Sand")
+    attrs = ("points", "normals", "extent", "faceVertexCounts", "faceVertexIndices",
+             "primvars:st", "primvars:st:indices", "visibility")
+
+    def compare():
+        soil.version += 1
+        controller.publish()
+        reference.reset()
+        reference.soil.height[:] = soil.height
+        reference.publish()
+        for name in attrs:
+            assert mesh.GetPrim().GetAttribute(name).Get() == expected.GetPrim().GetAttribute(name).Get(), name
+
+    try:
+        compare()
+        hole = (soil.cx - PIT_CENTER[0])**2 + (soil.cy - PIT_CENTER[1])**2 < 0.06**2
+        soil.height[hole] = soil.base[hole]
+        soil.height[-1, -1] += 0.009
+        compare()
+        row = np.abs(soil.cy[:, 0] - PIT_CENTER[1]).argmin()
+        col = np.flatnonzero(soil.block[row])[0]
+        soil.height[:] = soil.base
+        soil.height[row, col] += DEPTH
+        compare()
+        full_count = len(mesh.GetFaceVertexCountsAttr().Get())
+        # Keep exactly one occupied vertex while the faces across the raised rim disappear.
+        soil.height[row, col] -= 0.04
+        compare()
+        assert len(mesh.GetFaceVertexCountsAttr().Get()) < full_count
+        soil.height[row, col] += 0.04
+        compare()
+        assert len(mesh.GetFaceVertexCountsAttr().Get()) == full_count
+        soil.height[:] = soil.base
+        compare()
+    finally:
+        reference.close()
+        controller.close()
+
+
 @pytest.mark.parametrize("explicit_matrix", (False, True))
 @pytest.mark.parametrize("gamepad,short_steps,stall_steps,limit", (
     (False, 4, 30, MAX_FRAME_DT),
-    (True, 2, 3, GAMEPAD_FRAME_DT),
+    (True, 2, 8, MAX_FRAME_DT),
 ))
 def test_bucket_frame_motion_is_spread_across_physics_substeps(explicit_matrix, gamepad, short_steps, stall_steps, limit):
     stage, bucket = scene()
@@ -398,6 +501,10 @@ def test_bucket_frame_motion_is_spread_across_physics_substeps(explicit_matrix, 
         np.testing.assert_allclose([pose[0] for pose, _ in sampled], expected, atol=1e-7)
         assert sum(dt for _, dt in sampled) == pytest.approx(1 / 30)
         sampled.clear()
+        controller.update(0.1, matrix=matrix)
+        assert len(sampled) == (3 if gamepad else 12)
+        assert sum(dt for _, dt in sampled) == pytest.approx(0.1)
+        sampled.clear()
         controller.update(10, matrix=matrix)
         assert len(sampled) == stall_steps
         assert sum(dt for _, dt in sampled) == pytest.approx(limit)
@@ -405,10 +512,16 @@ def test_bucket_frame_motion_is_spread_across_physics_substeps(explicit_matrix, 
         controller.close()
 
 
-def test_paused_replay_publishes_sand_before_capture_and_refills_on_wrap(monkeypatch, tmp_path):
+@pytest.mark.parametrize("display_args, sensor_only", (
+    ([], False), (["--headless"], True), (["--headless", "--snapshot", "scene.png"], False),
+))
+def test_paused_replay_publishes_sand_before_capture_and_refills_on_wrap(
+    monkeypatch, tmp_path, display_args, sensor_only
+):
     import sys
     from threading import Event
     from types import SimpleNamespace
+    from unittest.mock import Mock
 
     import depth_mapping
     import launch_3dgs
@@ -428,8 +541,12 @@ def test_paused_replay_publishes_sand_before_capture_and_refills_on_wrap(monkeyp
     monkeypatch.setitem(sys.modules, "omni", omni)
     monkeypatch.setitem(sys.modules, "omni.timeline", omni.timeline)
     monkeypatch.setitem(sys.modules, "omni.usd", omni.usd)
-    monkeypatch.setattr(launch_3dgs, "create_app", lambda *args, **kwargs: app)
-    monkeypatch.setattr(launch_3dgs, "configure_display", lambda *args: None)
+    start = Mock(return_value=app)
+    viewport = Mock(return_value=SimpleNamespace(camera_path="/OmniverseKit_Persp"))
+    snapshot = Mock()
+    monkeypatch.setattr(launch_3dgs, "create_app", start)
+    monkeypatch.setattr(launch_3dgs, "configure_display", viewport)
+    monkeypatch.setattr(launch_3dgs, "save_snapshot", snapshot)
     monkeypatch.setattr(launch_3dgs.LiveSensors, "for_viewer", lambda *args: None)
 
     def bucket_x():
@@ -455,7 +572,8 @@ def test_paused_replay_publishes_sand_before_capture_and_refills_on_wrap(monkeyp
 
     stream.update = capture
     monkeypatch.setattr(scene_sand, "SandController", lambda stage, *, gamepad: sand)
-    monkeypatch.setattr(depth_mapping, "DepthMapping", lambda *args, **kwargs: mapping)
+    depth = Mock(return_value=mapping)
+    monkeypatch.setattr(depth_mapping, "DepthMapping", depth)
     monkeypatch.setattr(launch_3dgs, "start_ros", lambda *args: stream)
     poses = []
     for x, stamp in ((0.4, 0), (0.5, 125_000_000), (0.6, 250_000_000)):
@@ -464,7 +582,12 @@ def test_paused_replay_publishes_sand_before_capture_and_refills_on_wrap(monkeyp
         poses.append({"timestamp_ns": stamp, "transforms": {BUCKET_PATH: matrix.tolist()}})
     plan = tmp_path / "poses.json"
     plan.write_text(json.dumps({"views": {"cabin": poses}}))
-    launch_3dgs.main(["--headless", "--frames", "4", "--replay", str(plan), "--mapping", "preview"])
+    launch_3dgs.main([*display_args, "--frames", "4", "--replay", str(plan), "--mapping", "preview"])
+    assert start.call_args.kwargs["sensor_only"] is sensor_only
+    assert viewport.called is not sensor_only
+    assert snapshot.called == ("--snapshot" in display_args)
+    assert depth.call_args.kwargs["panel"] is False
+    assert depth.call_args.kwargs["ir_width"] == 224
     assert events == [
         ("refill", 0.4), ("capture", 0.4, 0, 0),
         ("clear map",), ("step", 0.5, 0.125, False), ("publish", 0.5), ("capture", 0.5, 0, 125_000_000),

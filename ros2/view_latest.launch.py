@@ -1,6 +1,5 @@
 """Remote RViz for launch_3dgs.py --ros. The viewer publishes TF and processed maps.
 
-Do not also launch mapping.launch.py or view_excavator.launch.py for this source.
 The robot description is published here so mesh paths refer to the RViz machine's checkout.
 """
 

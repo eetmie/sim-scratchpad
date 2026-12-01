@@ -1,4 +1,4 @@
-# FastDEM for the lab-scale excavator (sim and real). Started by mapping.launch.py.
+# FastDEM for the lab-scale excavator (sim and real).
 # Copied from FastDEM ros2/config/local_mapping.yaml; changed values are marked "excavator".
 topics:
   input_scans: ["/excavator/cameras/cabin/points"]  # excavator: self-filtered by depth_to_cloud

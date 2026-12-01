@@ -11,6 +11,5 @@ are retained. USD matrices use row vectors and are rounded to six decimals;
 the file is about 99 KiB. It contains no depth, images, recordings, or local paths.
 The original replay's SHA-256 is recorded for provenance.
 
-This is paused, kinematic motion. It does not drive hydraulic physics or deform
-the scanned sand. Each wrap returns to the first pose and clears the accumulated
-map. The source recording is not needed to play it.
+The launcher applies the saved kinematic poses and steps the PBD sand from the bucket trajectory.
+Each wrap restores the original fill and clears the accumulated map.

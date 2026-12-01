@@ -18,14 +18,17 @@ import torch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from hydraulic_motion import DT, HydraulicMotion, MotionWorker, SceneJoints, actuator_checkout
+from hydraulic_motion import ARM_MODEL, DT, HydraulicMotion, MotionWorker, SceneJoints, actuator_checkout
 
 
 def release_files(repo):
     hashes = {}
-    for group in ("actuator", "slew"):
+    for group in (ARM_MODEL, "slew"):
         directory = repo / "models" / group
-        expected = json.loads((directory / "release_manifest.json").read_text())["files"]
+        if group == ARM_MODEL:
+            expected = json.loads((repo / "models/controller_pivot/provenance.json").read_text())["model_files"]
+        else:
+            expected = json.loads((directory / "release_manifest.json").read_text())["files"]
         hashes[group] = {f: hashlib.sha256((directory / f).read_bytes()).hexdigest() for f in expected}
         if hashes[group] != expected:
             raise ValueError(f"Release fingerprint mismatch: {directory}")
@@ -38,8 +41,9 @@ def reference_rollout(motion, repo):
     from hydraulic_controller.kinematics import ExcavatorKinematics
 
     kin = ExcavatorKinematics(DEFAULT_ASSET, "cpu")
-    np.testing.assert_allclose(kin.limits.numpy(), motion.limits[1:], atol=1e-6)
-    arm = HydraulicPlant(repo / "models/actuator", kin, 1, "cpu")
+    np.testing.assert_allclose(kin.limits[:3].numpy(), motion.limits[1:], atol=1e-6)
+    kin.limits[3] = 0  # Fixed-base input convention in the released four-channel network.
+    arm = HydraulicPlant(repo / "models" / ARM_MODEL, kin, 1, "cpu")
     slew = HydraulicActuatorNet(repo / "models/slew", sim_dt=DT)
     profiles = {}
     for label, commands in (
@@ -47,7 +51,7 @@ def reference_rollout(motion, repo):
         ("mixed_20hz", np.repeat(np.random.default_rng(42).uniform(-1, 1, (100, 4)), 5, axis=0)),
     ):
         motion.reset()
-        arm.reset(torch.tensor([0]), torch.tensor(motion.initial[None, 1:], dtype=torch.float32))
+        arm.reset(torch.tensor([0]), torch.tensor(np.append(motion.initial[1:], 0)[None, :], dtype=torch.float32))
         slew.reset()
         sq = motion.initial[:1].astype(np.float32)
         sv = np.zeros_like(sq)
@@ -58,7 +62,7 @@ def reference_rollout(motion, repo):
             sv = np.clip(slew.predict_velocity(sq, sv, valve[:1]), -2, 2)
             sq = sq + DT * sv
             actual = motion.step(valve)
-            errors.append(actual - np.r_[sq, arm.q[0].numpy()])
+            errors.append(actual - np.r_[sq, arm.q[0, :3].numpy()])
         profiles[label] = {
             "steps": len(commands),
             "max_abs_position_error_deg": np.rad2deg(np.abs(errors).max(axis=0)).tolist(),
@@ -87,7 +91,7 @@ def pulse_speeds(motion):
 
 def catchup_probe():
     """Pause the first worker tick, change the valve during the stall and timestamp its first applied step."""
-    motion = HydraulicMotion(np.zeros(5), np.array([[-10, 10]] * 5), dynamics=False)
+    motion = HydraulicMotion(np.zeros(4), np.array([[-10, 10]] * 4), dynamics=False)
     entered, resume, applied = threading.Event(), threading.Event(), threading.Event()
     run_step = motion.step
     command_steps = []
@@ -159,15 +163,14 @@ def recording_trials(motion, repo):
                 raise ValueError(f"Chunk too short: {name}")
             motion.reset()
             # Prime velocity and command histories with measured samples through start-1.
-            model = motion.models[0][0]
             for i in range(start - 61, start):
-                model.predict_velocity(q[i], v[i], u[i])
-            motion.position[1:] = q[start]
-            motion.velocity[1:] = v[start]
+                motion.arm_velocity(q[i, :3], v[i, :3], u[i])
+            motion.position[1:] = q[start, :3]
+            motion.velocity[1:] = v[start, :3]
             predicted = [motion.position[1:].copy()]
             for i in range(start, start + duration):
                 predicted.append(motion.step(np.r_[rotate[i], u[i]])[1:])
-            truth = q[start : start + duration + 1]
+            truth = q[start : start + duration + 1, :3]
             predicted = np.asarray(predicted)
             # Compare traveled angles on the same 250 ms grid as the GUI. This suppresses gyro noise.
             observed = np.rad2deg(np.diff(truth[::25], axis=0))
@@ -185,7 +188,7 @@ def recording_trials(motion, repo):
     measured = np.concatenate([row["observed_deg"] for row in trials])
     predicted = np.concatenate([row["modeled_deg"] for row in trials])
     axes = {}
-    for i, axis in enumerate(("lift", "tilt", "bucket", "carriage_pitch")):
+    for i, axis in enumerate(("lift", "tilt", "bucket")):
         m, p = measured[:, i], predicted[:, i]
         axes[axis] = dict(
             observed_mean_abs_deg_s=float(np.abs(m).mean() * 4),
@@ -254,7 +257,7 @@ def main():
     rig = SceneJoints(stage)
     motion = HydraulicMotion(rig.initial, rig.limits, repo=repo)
     result = dict(
-        channel_order=["slew", "lift", "tilt", "bucket", "carriage_pitch"],
+        channel_order=["slew", "lift", "tilt", "bucket"],
         release_sha256=release_files(repo),
         initial_q_rad=rig.initial.tolist(),
         parity=reference_rollout(motion, repo),

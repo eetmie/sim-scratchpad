@@ -15,7 +15,6 @@ set "ROS_LOCALHOST_ONLY="
 set "PATH=%ISAAC_JAZZY%\lib;%PATH%"
 set "PYTHONPATH=%ISAAC_SITE%;%ISAAC_JAZZY%\rclpy"
 
-set "KAIVURI_REPO=%USERPROFILE%\Documents\kaivuriprokkis"
 set "HYDRAULIC_ACTUATOR_REPO=%USERPROFILE%\Documents\Isaac-hydraulic-actuator"
 
 uv run --project C:\IsaacLab --extra isaacsim python .\launch_3dgs.py --ros --mode gamepad --ros-cameras --headless

@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 import numpy as np
 from heightmap_config import STREAMS, configuration_files, reduced_depth_sensor
+from mapping_sources import named_checkouts, robot_source
 from threadpoolctl import ThreadpoolController
 
 ROOT = Path(__file__).resolve().parent
@@ -40,7 +41,7 @@ def mapping_arguments(parser):
     parser.add_argument(
         "--robot-repo",
         type=Path,
-        help="kaivuriprokkis checkout; defaults to KAIVURI_REPO or ~/Documents/GitHub/kaivuriprokkis",
+        help="kaivuriprokkis checkout; defaults to KAIVURI_REPO or discovery by repository name",
     )
     parser.add_argument(
         "--fastdem", type=Path, help="FastDEM executable (default: scratchpad build, then the robot checkout)"
@@ -48,22 +49,24 @@ def mapping_arguments(parser):
 
 
 def robot_checkout(path=None):
-    repo = Path(path or os.environ.get("KAIVURI_REPO", Path.home() / "Documents/GitHub/kaivuriprokkis")).resolve()
-    if not (repo / "native_stack/tools/heightmap_bench/mapper.py").is_file():
-        raise FileNotFoundError(f"Robot mapper not found in {repo}. Set KAIVURI_REPO or pass --robot-repo PATH")
-    return repo
+    return robot_source(path, near=ROOT.parent)
 
 
 def fastdem_binary(path=None, *, repo=None):
     executable = "fastdem_replay.exe" if os.name == "nt" else "fastdem_replay"
-    build = "build-mingw" if os.name == "nt" else "build"
+    builds = ("build-mingw", "build", "build/Release") if os.name == "nt" else ("build",)
+    path = path or os.environ.get("FASTDEM_EXE")
     if path is not None:
-        candidates = [Path(path)]
+        candidates = [Path(path).expanduser()]
     else:
-        candidates = [ROOT / directory / build / executable for directory in (".cache/fastdem", "logs/fastdem")]
+        candidates = [
+            ROOT / directory / build / executable
+            for directory in (".cache/fastdem", "logs/fastdem")
+            for build in builds
+        ]
         repo = repo or os.environ.get("KAIVURI_REPO")
-        if repo:
-            candidates.append(Path(repo) / "native_stack/tools/heightmap_bench" / executable)
+        robot_repos = [Path(repo)] if repo else named_checkouts("kaivuriprokkis", near=ROOT.parent)
+        candidates.extend(checkout / "native_stack/tools/heightmap_bench" / executable for checkout in robot_repos)
     for candidate in candidates:
         if candidate.is_file():
             return candidate.resolve()

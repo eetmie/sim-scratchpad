@@ -51,6 +51,8 @@ def ros_arguments(parser):
     parser.add_argument(
         "--uncapped", action="store_true", help="Capture each ROS frame as soon as possible, preserving its data clock."
     )
+    parser.add_argument("--ros-teleop", action="store_true",
+                        help="Receive gamepad valves over ROS even with the Isaac viewport open.")
     parser.add_argument("--ros-cameras", action="store_true", help="Also render/publish calibrated mono8 IR images.")
     parser.add_argument(
         "--ros-depth", action="store_true", help="Also publish raw depth, converted to ROS millimetres."
@@ -71,6 +73,8 @@ def ros_arguments(parser):
 
 
 def validate_ros_arguments(parser, args):
+    if args.ros_teleop and not (args.ros and args.mode == "gamepad"):
+        parser.error("--ros-teleop requires --ros and --mode gamepad")
     if args.ros:
         args.depth_maps = True
         if args.mapping != "robot":
@@ -149,8 +153,6 @@ class RosFrames:
 
     def _publish(self, frame, snapshot, stamp, episode, source_ns):
         self.mapping.map_robot(frame)
-        if self.pool is None:
-            self.mapping.show_robot_maps(frame)
         start = time.monotonic()
         self.bridge.publish(frame.arrays, snapshot, stamp_ns=stamp, episode=episode, source_ns=source_ns)
         end = time.monotonic()
@@ -255,14 +257,11 @@ class LiveSensors:
                     ros_map_publish_ms=(end - start) * 1000, capture_to_publish_ms=(end - frame.started) * 1000
                 )
             self.mapping.record_robot_frame(frame)
-        return frame
 
     def wait(self):
         if self.pending is not None:
-            frame = self.pending.result()
+            self.pending.result()
             self.pending = None
-            if frame is not None:
-                self.mapping.show_robot_maps(frame)
 
     def close(self):
         try:
@@ -293,7 +292,7 @@ def parse_arguments(argv: list[str] | None = None):
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--frames", type=int, default=0, help="Close after this many frames; 0 keeps the window open.")
     parser.add_argument("--snapshot", type=Path, help="Save the initial viewport as a PNG after rendering 120 frames.")
-    parser.add_argument("--depth-maps", action="store_true", help="Show D435i depth and terrain-map panels.")
+    parser.add_argument("--depth-maps", action="store_true", help="Capture D435i depth and build terrain maps.")
     configuration_arguments(parser)
     parser.add_argument("--depth-out", type=Path, default=Path("logs/depth_mapping"))
     parser.add_argument("--ground-z", type=float, help="Override the profile's ground reference in stage metres.")
@@ -307,6 +306,12 @@ def parse_arguments(argv: list[str] | None = None):
     parser.add_argument(
         "--actuator-repo", type=Path, help="Isaac-hydraulic-actuator checkout (default: sibling checkout)."
     )
+    parser.add_argument("--soil-backend", choices=("pbd",), default="pbd", help="Textured PBD sand solver.")
+    load = parser.add_mutually_exclusive_group()
+    load.add_argument("--no-soil-load", action="store_true",
+                      help="Drive the digging demo with the free-motion MLPs for comparison.")
+    load.add_argument("--soil-stall-nm", type=float, nargs=3, metavar=("BOOM", "ARM", "BUCKET"),
+                      help="Experimental stall torque in N m per joint, shared by both directions (12 8 3).")
     parser.add_argument(
         "--ir-width", type=int, help="IR image width (demo 224, ROS cameras 640), preserving field of view."
     )
@@ -316,7 +321,8 @@ def parse_arguments(argv: list[str] | None = None):
         choices=(1, 2, 4),
         help="Divide native depth width/height and adjust the mapper's pixel stride. IR size is independent.",
     )
-    parser.add_argument("--show-viewport", action="store_true", help="Enable the full scene viewport for diagnostics.")
+    parser.add_argument("--show-viewport", action="store_true",
+                        help="Also render the scene viewport during headless sensor runs.")
     mapping_arguments(parser)
     ros_arguments(parser)
     args = parser.parse_args(argv)
@@ -332,6 +338,10 @@ def parse_arguments(argv: list[str] | None = None):
         args.ros_time = "wall"
     if args.nodynamics and args.mode != "gamepad":
         parser.error("--nodynamics applies to --mode gamepad")
+    if (args.soil_stall_nm is not None or args.no_soil_load) and (args.mode != "gamepad" or args.nodynamics):
+        parser.error("Soil load options require --mode gamepad with hydraulic dynamics")
+    if args.soil_stall_nm and not all(math.isfinite(x) and x > 0 for x in args.soil_stall_nm):
+        parser.error("--soil-stall-nm requires three positive finite torques")
     if args.depth_divisor is None:
         live_view = (args.mode and not args.ros) or (args.ros_cameras and args.ros_time == "wall")
         args.depth_divisor = (
@@ -345,8 +355,6 @@ def parse_arguments(argv: list[str] | None = None):
         args.ir_width = 640 if args.ros_cameras and args.mode != "gamepad" else 224
     if args.ir_width < 16:
         parser.error("--ir-width must be at least 16")
-    if args.mode and (not args.ros or args.mode == "gamepad") and args.snapshot and not args.show_viewport:
-        parser.error("--snapshot captures the scene viewport; add --show-viewport, or use exported ir_*.png")
     validate_ros_arguments(parser, args)
     if args.frames < 0 or (args.headless and not args.frames and not args.ros):
         parser.error("Use --frames > 0 or --ros for headless operation; --frames must not be negative")
@@ -372,19 +380,28 @@ def save_snapshot(app, viewport, path):
     logger.info("Saved viewport to %s", path)
 
 
-def create_motion(args, stage, command_source, bridge):
+def create_motion(args, stage, command_source, bridge, sand=None):
     from basin_contact import BasinContact
-    from hydraulic_motion import Gamepad, HydraulicMotion, MotionWorker, SceneJoints
+    from hydraulic_motion import Gamepad, HydraulicMotion, HydraulicSoilGate, MotionWorker, SceneJoints
 
     joints = SceneJoints(stage)
+    soil_gate = None
+    if sand is not None and not args.nodynamics and not args.no_soil_load:
+        from soil_load import SoilLoad
+
+        feedback = SoilLoad(joints)
+        stall_nm = args.soil_stall_nm or (12.0, 8.0, 3.0)
+        soil_gate = HydraulicSoilGate(args.actuator_repo, feedback, stall_nm)
+        sand.enable_load_feedback(feedback)
+        logger.info("Soil load boom/arm/bucket stall torques %s N m (experimental)", stall_nm)
     motion = HydraulicMotion(joints.initial, joints.limits, dynamics=not args.nodynamics,
-                             repo=args.actuator_repo, contact=BasinContact(joints))
+                             repo=args.actuator_repo, contact=BasinContact(joints), soil_gate=soil_gate)
     joints.apply(motion.position)
     valve_source = None
     if command_source is None:
-        if args.headless and bridge is not None:
+        if bridge is not None and (args.headless or args.ros_teleop):
             valve_source = bridge.start_teleop()
-            logger.info("Headless teleop receiving ROS valve commands")
+            logger.info("Teleop receiving ROS valve commands")
         elif not args.headless:
             gamepad = Gamepad()
             command_source = gamepad.read
@@ -394,21 +411,21 @@ def create_motion(args, stage, command_source, bridge):
     return joints, MotionWorker(motion, valve_source=valve_source), command_source
 
 
-def configure_display(args, stage, sensor_only):
+def configure_display(args, stage):
     from omni.kit.viewport.utility import get_active_viewport
-    from omni.kit.viewport.window import get_viewport_window_instances
 
     viewport = get_active_viewport()
-    if viewport is None and not sensor_only:
+    if viewport is None:
         raise RuntimeError("Isaac Sim did not create a viewport")
-    if sensor_only:
-        for window in get_viewport_window_instances():
-            window.viewport_api.updates_enabled = False
-            window.visible = False
-    if viewport is not None and args.camera != "perspective":
+    if not args.headless:
+        viewport.resolution = (512, 512)  # Kit's Icon preset for the scene viewport.
+    if args.camera == "perspective":
+        viewport.camera_path = "/default_cam_pose"
+    else:
         from camera_calibration.usd_cameras import cameras
 
         viewport.camera_path = cameras(stage)[args.camera].GetPath()
+    logger.info("Scene viewport %s at %s", viewport.camera_path, viewport.resolution)
     return viewport
 
 
@@ -432,15 +449,14 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
 
     root = Path(__file__).resolve().parent
     stage_path = root / "demo_env.usd"
-    splat_path = root / "assets/3dgs_40k_1m_sh3.usdz"
+    splat_path = root / "assets/room_cutout_sh0.usdz"
     if not stage_path.is_file() or not splat_path.is_file():
-        raise FileNotFoundError("Expected demo_env.usd and assets/3dgs_40k_1m_sh3.usdz in this checkout")
+        raise FileNotFoundError("Expected demo_env.usd and assets/room_cutout_sh0.usdz in this checkout")
     with splat_path.open("rb") as asset:
         if asset.read(4) != b"PK\x03\x04":
-            raise ValueError("Room scan is not a USDZ archive. Fetch it with git lfs pull.")
+            raise ValueError(f"Expected the packaged room scan at {splat_path}")
 
-    sensor_only = args.headless and not args.snapshot if args.ros else bool(args.mode)
-    sensor_only = (sensor_only or args.mode == "gamepad") and not args.show_viewport
+    sensor_only = args.headless and args.depth_maps and not (args.show_viewport or args.snapshot)
     app = create_app(args.headless, sensor_only=sensor_only, synchronized_cameras=bool(args.mode or args.ros))
     depth_mapping = None
     ros_frames = None
@@ -467,12 +483,13 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
             raise RuntimeError("The room's Gaussian splat payload did not load")
         app.reset_render_settings()
         app.update()
-        viewport = configure_display(args, stage, sensor_only)
+        viewport = None if sensor_only else configure_display(args, stage)
 
         if args.mode:
             from scene_sand import SandController
 
             sand = SandController(stage, gamepad=args.mode == "gamepad")
+            logger.info("Soil backend: %s", args.soil_backend)
             cleanup.callback(sand.close)
 
         if args.depth_maps:
@@ -483,7 +500,7 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
                 args.dataset,
                 args.depth_out,
                 args.ground_z,
-                panel=not args.headless,
+                panel=False,
                 depth_divisor=args.depth_divisor,
                 ir_width=args.ir_width if args.ros_cameras or (args.mode and not args.ros) else None,
                 robot_repo=args.robot_repo,
@@ -500,7 +517,7 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
             cleanup.callback(ros_frames.close)
         if args.mode == "gamepad":
             joints, worker, command_source = create_motion(
-                args, stage, command_source, ros_frames.bridge if ros_frames else None
+                args, stage, command_source, ros_frames.bridge if ros_frames else None, sand
             )
         live = LiveSensors.for_viewer(depth_mapping, ros_frames)
         if live:
@@ -591,8 +608,6 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
                 logger.info("%s | sand %.1f ms step, %.1f ms publish per frame",
                             status, sand_step_total / frames, sand_publish_total / frames)
                 sand_step_total = sand_publish_total = 0.0
-                if depth_mapping.window:
-                    depth_mapping.control_status.text = status + " | B / R: reset"
                 report_start, report_frame, report_samples = now, frame, depth_mapping.sample_count
             if args.snapshot and frame == min(args.frames or 120, 120):
                 save_snapshot(app, viewport, args.snapshot)
@@ -620,6 +635,7 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
                     render_loop_ms=percentiles(frame_ms),
                     sensor_rates=live.report() if live else {},
                     dynamics=not args.nodynamics,
+                    soil_backend=args.soil_backend,
                     viewport_enabled=not sensor_only,
                     ir_width=args.ir_width,
                 )

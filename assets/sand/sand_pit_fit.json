@@ -41,9 +41,9 @@
   ],
   "source_ply": "../gaussiansplat_hole.ply",
   "source_ply_sha256": "641f5903b4fdfd43c1552fad270c70b348524eae8f6b653ce42f3e6a2dfc22ef",
-  "scan_asset": "../gaussiansplat_hole.usdz",
-  "scan_sha256": "7ae76d14732f6e4cfb22fa1b38bd01928890807ce5d4e136ea6c11634416baa3",
-  "converter": "usd-convert-gsplat 0.2.1; float32, SH degree 3",
+  "scan_asset": "../room_cutout_sh0.usdz",
+  "scan_sha256": "eb1ee92ec14c2bd46e9039a7486676a1e1b6121dcd2930c4f74a9c5a29958aff",
+  "converter": "Original cutout from usd-convert-gsplat 0.2.1, repackaged with OpenUSD at SH degree zero. Geometry, opacity and DC coefficients retain their original float32 values.",
   "gaussian_count": 917519,
   "previous_gaussian_count": 967247,
   "newly_removed_gaussians": 49728,
@@ -102,5 +102,6 @@
     "floor_fit_rms_m": 0.0015500207218088662,
     "floor_fit_method": "RANSAC plus least squares on green carpet Gaussians within 1.2 m of the basin",
     "behavior": "Sand beyond the wooden lip falls to the carpet plane. Rendering does not bridge the hard support step."
-  }
+  },
+  "source_sh3_sha256": "7ae76d14732f6e4cfb22fa1b38bd01928890807ce5d4e136ea6c11634416baa3"
 }

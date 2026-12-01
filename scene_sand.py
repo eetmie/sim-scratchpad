@@ -20,7 +20,8 @@ DEPTH = 0.073
 RIM_WIDTH = 0.010  # Wooden border in the scan fit.
 OVERLAP = 0.0015
 MAX_FRAME_DT = 0.25
-GAMEPAD_FRAME_DT = 0.05
+GAMEPAD_MAX_TICK = 1 / 30
+GAMEPAD_TICK_BUDGET = 3
 GRAIN_COLOR = (0.47, 0.29, 0.18)
 _yaw = math.radians(PIT_YAW_DEG)
 _rotation = np.array(((math.cos(_yaw), -math.sin(_yaw)), (math.sin(_yaw), math.cos(_yaw))))
@@ -42,24 +43,34 @@ def texture_uv(xy):
     return (local_xy(xy) / PIT_SIZE + 0.5).astype(np.float32)
 
 
+def _uv_coordinates(points):
+    local = np.column_stack((local_xy(points[:, :2]), points[:, 2]))
+    top = (local[:, :2] / PIT_SIZE + 0.5).astype(np.float32)
+    depth = points[:, 2] - rim_height(points[:, :2])
+    side_x, side_y = top.copy(), top.copy()
+    side_x[:, 0] = depth / PIT_SIZE[0] + 0.5
+    side_y[:, 1] = depth / PIT_SIZE[1] + 0.5
+    return local, np.stack((side_x, side_y, top))
+
+
+def _projection_axes(local, corners):
+    a, b, c = (local[column] for column in corners.T)
+    return np.abs(np.cross(b - a, c - a)).argmax(axis=1)
+
+
 def surface_uv(points, faces, counts=None):
     """Return indexed face-varying UVs using the least-stretched axis of each face."""
     indices = np.asarray(faces).ravel()
     if not len(indices):
         return np.empty((0, 2), dtype=np.float32), np.empty(0, dtype=np.int32)
-    counts = np.full(len(indices) // 3, 3) if counts is None else np.asarray(counts)
-    starts = np.r_[0, np.cumsum(counts[:-1])]
-    local = np.column_stack((local_xy(points[:, :2]), points[:, 2]))
-    corners = local[indices]
-    normals = np.cross(corners[starts + 1] - corners[starts], corners[starts + 2] - corners[starts])
-    axes = np.repeat(np.abs(normals).argmax(axis=1), counts)
-    top = (local[:, :2] / PIT_SIZE + 0.5).astype(np.float32)
-    depth = points[:, 2] - rim_height(points[:, :2])
-    side_x, side_y = top.copy(), top.copy()
-    # shortcut: hard projection joins retain one texture lookup; blend projections if joins become visible.
-    side_x[:, 0] = depth / PIT_SIZE[0] + 0.5
-    side_y[:, 1] = depth / PIT_SIZE[1] + 0.5
-    return np.vstack((side_x, side_y, top)), (indices + axes * len(points)).astype(np.int32)
+    local, values = _uv_coordinates(points)
+    if counts is None:
+        axes = np.repeat(_projection_axes(local, indices.reshape(-1, 3)), 3)
+    else:
+        counts = np.asarray(counts)
+        starts = np.r_[0, np.cumsum(counts[:-1])]
+        axes = np.repeat(_projection_axes(local, indices[starts[:, None] + np.arange(3)]), counts)
+    return values.reshape(-1, 2), (indices + axes * len(points)).astype(np.int32)
 
 
 def set_surface_uv(mesh, points, faces, counts=None):
@@ -176,7 +187,7 @@ def build(stage, texture_asset_path):
 def create_soil(device=None):
     """Use the existing soil solver with the measured opening and its sloping rim."""
     import warp as wp
-    from sensor_demo import soil as solver
+    import soil as solver
 
     if device is None:
         device = "cuda:0" if wp.is_cuda_available() else "cpu"
@@ -201,18 +212,93 @@ def create_soil(device=None):
     return soil
 
 
+class _BedTopology:
+    """Cache occupied triangles and separately track height-dependent bridges across solid steps."""
+
+    def __init__(self, soil, occupied):
+        self.occupied = occupied
+        self.indices = soil.indices
+        rows, cols = np.nonzero(occupied)
+        self.faces = None
+        self.keep_steps = None
+        if not len(rows):
+            self.window = None
+            self.used = np.empty(0, dtype=np.int32)
+            self.faces = np.empty((0, 3), dtype=np.int32)
+            return
+        # The outer ring provides central differences for normals at the wet edge.
+        y0, x0 = max(0, rows.min() - 2), max(0, cols.min() - 2)
+        y1, x1 = min(soil.n, rows.max() + 3), min(soil.n, cols.max() + 3)
+        self.window = np.s_[y0:y1, x0:x1]
+        wet = occupied[self.window]
+        wet_cells = wet[:-1, :-1] | wet[:-1, 1:] | wet[1:, :-1] | wet[1:, 1:]
+        cells = soil.indices.reshape(soil.n - 1, soil.n - 1, 2, 3)[y0:y1-1, x0:x1-1]
+        indices = cells[wet_cells].reshape(-1, 3)
+        triangles = (indices // soil.n - y0) * (x1 - x0) + (indices % soil.n - x0)
+        self.candidates = triangles[np.any(wet.ravel()[triangles], axis=1)]
+        self.threshold = 2 * soil.cfg.cell
+        span = np.ptp(soil.base[self.window].ravel()[self.candidates], axis=1)
+        self.steps = np.flatnonzero(span > self.threshold)
+
+    def update(self, points):
+        keep = np.ptp(points[self.candidates[self.steps], 2], axis=1) <= self.threshold
+        if self.faces is not None and np.array_equal(keep, self.keep_steps):
+            return False
+        self.keep_steps = keep
+        valid = np.ones(len(self.candidates), dtype=bool)
+        valid[self.steps] = keep
+        triangles = self.candidates[valid]
+        used = np.zeros(len(points), dtype=bool)
+        used[triangles] = True
+        self.used = np.flatnonzero(used)
+        remap = np.empty(len(points), dtype=np.int32)
+        remap[self.used] = np.arange(len(self.used), dtype=np.int32)
+        self.faces = remap[triangles]
+        return True
+
+
+class _BedTexture:
+    """Update UV coordinates for moved vertices and projection choices for their incident faces."""
+
+    def __init__(self, points, faces):
+        self.points = points
+        self.local, self.values = _uv_coordinates(points)
+        self.axes = _projection_axes(self.local, faces)
+        self.indices = (faces + self.axes[:, None] * len(points)).astype(np.int32)
+
+    def update(self, points, faces):
+        changed = (
+            (points[:, 0] != self.points[:, 0])
+            | (points[:, 1] != self.points[:, 1])
+            | (points[:, 2] != self.points[:, 2])
+        )
+        if not changed.any():
+            return False, False
+        self.points = points
+        self.local[changed], self.values[:, changed] = _uv_coordinates(points[changed])
+        dirty = changed[faces[:, 0]] | changed[faces[:, 1]] | changed[faces[:, 2]]
+        axes = _projection_axes(self.local, faces[dirty])
+        projection_changed = not np.array_equal(axes, self.axes[dirty])
+        if projection_changed:
+            self.axes[dirty] = axes
+            self.indices[dirty] = faces[dirty] + axes[:, None] * len(points)
+        return True, projection_changed
+
+
 class SandController:
     """Publish resting soil and moving grains into a disposable session layer."""
 
     def __init__(self, stage, device=None, *, gamepad=False):
         self.stage = stage
-        self.frame_dt = GAMEPAD_FRAME_DT if gamepad else MAX_FRAME_DT
+        self.gamepad = gamepad
         self.step_hz = 60 if gamepad else 120
         self.bucket = UsdGeom.Xformable(stage.GetPrimAtPath(BUCKET_PATH))
         if not self.bucket:
             raise ValueError(f"Missing bucket: {BUCKET_PATH}")
         self.previous_transform = self.bucket.ComputeLocalToWorldTransform(Usd.TimeCode.Default())
         self.soil = create_soil(device)
+        self.feedback = None
+        self._reset_publication()
         self._initial_height = self.soil.height.copy()
         base = np.lib.stride_tricks.sliding_window_view(np.pad(self.soil.base, 1, mode="edge"), (3, 3))
         self._support_edges = np.ptp(base, axis=(-2, -1)) > 2 * self.soil.cfg.cell
@@ -220,11 +306,29 @@ class SandController:
         session = stage.GetSessionLayer()
         session.subLayerPaths = [self.layer.identifier, *session.subLayerPaths]
 
+    def _reset_publication(self):
+        self._published_version = None
+        self._topology = None
+        self._texture = None
+        self._sand = None
+        self._grains = None
+        self._uv = None
+        self._grain_widths = None
+
+    def enable_load_feedback(self, feedback, bulk_density=1500.0):
+        """Return the shell reaction to the arm with the soil2d reference bulk density [kg/m³]."""
+        self.soil.enable_bucket_impulse(bulk_density)
+        self.feedback = feedback
+        self.feedback.reset()
+
     def reset(self):
         """Restore the saved fill and reseed from the bucket's applied pose."""
         self.soil.reset(top=self._initial_height)
         self.previous_transform = self.bucket.ComputeLocalToWorldTransform(Usd.TimeCode.Default())
         self.layer.Clear()
+        self._reset_publication()
+        if self.feedback is not None:
+            self.feedback.reset()
 
     def close(self):
         session = self.stage.GetSessionLayer()
@@ -234,19 +338,25 @@ class SandController:
         """Step toward the applied USD pose and report whether the render geometry changed."""
         if not np.isfinite(delta_time) or delta_time <= 0:
             return False
+        sampled_at = self.feedback.clock() if self.feedback is not None else None
         matrix = (
             self.bucket.ComputeLocalToWorldTransform(Usd.TimeCode.Default())
             if matrix is None else Gf.Matrix4d(*np.asarray(matrix, dtype=float).ravel())
         )
         if self.soil.resting and matrix == self.previous_transform:
+            if self.feedback is not None:
+                self.feedback.reset()
             return False
         previous_position = np.asarray(self.previous_transform.ExtractTranslation())
         translation = np.asarray(matrix.ExtractTranslation())
         previous_quaternion = Gf.Transform(self.previous_transform).GetRotation().GetQuat()
         quaternion = Gf.Transform(matrix).GetRotation().GetQuat()
-        # The gamepad clock includes the last render's solver time, so bound its catch-up to three ticks.
-        delta_time = min(delta_time, self.frame_dt)
+        # Preserve the measured bucket velocity on slow render frames. Compressing
+        # 100 ms of slew into 50 ms doubled its apparent speed to carried grains.
+        delta_time = min(delta_time, MAX_FRAME_DT)
         steps = max(1, math.ceil(delta_time * self.step_hz))
+        if self.gamepad:
+            steps = max(min(steps, GAMEPAD_TICK_BUDGET), math.ceil(delta_time / GAMEPAD_MAX_TICK))
         version = self.soil.version
         for step in range(steps):
             t = (step + 1) / steps
@@ -256,40 +366,86 @@ class SandController:
             self.soil.step(pose, delta_time / steps)
         self.previous_transform = matrix
         changed = self.soil.version != version or self.soil.active.any()
+        if self.feedback is not None:
+            if changed:
+                # All substeps share a fixed moment origin. Read once per active frame.
+                self.feedback.update(self.soil.bucket_impulse.numpy() / delta_time, sampled_at)
+                self.soil.bucket_impulse.zero_()
+            else:
+                self.feedback.reset()
         if changed and publish:
             self.publish()
         return changed
 
+    def _publish_bed(self):
+        soil = self.soil
+        occupied = soil.height - soil.base > 1e-6
+        layout = self._topology
+        new_layout = (
+            layout is None or layout.indices is not soil.indices or not np.array_equal(occupied, layout.occupied)
+        )
+        if new_layout:
+            layout = _BedTopology(soil, occupied)
+            self._topology = layout
+        topology_changed = new_layout
+        if layout.window is None:
+            points = normals = np.empty((0, 3), dtype=np.float32)
+        else:
+            window = layout.window
+            height = soil.render_height(window=window)
+            edges = self._support_edges[window]
+            height[edges] = soil.height[window][edges]
+            points, normals = soil.mesh_vertices(height, window, cropped=True)
+            topology_changed |= layout.update(points)
+            points, normals = points[layout.used], normals[layout.used]
+        mesh, faces = self._sand, layout.faces
+        if topology_changed:
+            self._texture = _BedTexture(points, faces)
+            mesh.GetFaceVertexCountsAttr().Set(Vt.IntArray(len(faces), 3))
+            mesh.GetFaceVertexIndicesAttr().Set(Vt.IntArray.FromNumpy(faces.ravel()))
+            mesh.GetVisibilityAttr().Set(UsdGeom.Tokens.inherited if len(points) else UsdGeom.Tokens.invisible)
+            moved = projection_changed = True
+        else:
+            moved, projection_changed = self._texture.update(points, faces)
+        if moved:
+            vertices = Vt.Vec3fArray.FromNumpy(points)
+            mesh.GetPointsAttr().Set(vertices)
+            extent = UsdGeom.PointBased.ComputeExtent(vertices) if len(points) else Vt.Vec3fArray(((0, 0, 0),) * 2)
+            mesh.GetExtentAttr().Set(extent)
+            self._uv.Set(Vt.Vec2fArray.FromNumpy(self._texture.values.reshape(-1, 2)))
+        # A neighbor outside the authored surface can still affect an edge vertex's normal.
+        mesh.GetNormalsAttr().Set(Vt.Vec3fArray.FromNumpy(normals))
+        if projection_changed:
+            self._uv.SetIndices(Vt.IntArray.FromNumpy(self._texture.indices.ravel()))
+
     def publish(self):
         soil = self.soil
-        height = soil.render_height()
-        # Smoothing across a solid step would raise floor piles into the air.
-        height[self._support_edges] = soil.height[self._support_edges]
-        points, indices, normals = soil.mesh(height=height)
-        occupied = soil.height - soil.base > 1e-6
-        wet_cells = occupied[:-1, :-1] | occupied[:-1, 1:] | occupied[1:, :-1] | occupied[1:, 1:]
-        triangles = indices.reshape(soil.n - 1, soil.n - 1, 2, 3)[wet_cells].reshape(-1, 3)
-        triangles = triangles[np.any(occupied.ravel()[triangles], axis=1)]
-        # Do not stretch a sand sheet from a hard rim down to a separate pile on the floor.
-        bridge = np.ptp(soil.base.ravel()[triangles], axis=1) > 2 * soil.cfg.cell
-        bridge[bridge] = np.ptp(points[triangles[bridge], 2], axis=1) > 2 * soil.cfg.cell
-        triangles = triangles[~bridge].ravel()
-        used_points = np.zeros(occupied.size, dtype=bool)
-        used_points[triangles] = True
-        used = np.flatnonzero(used_points)
-        remap = np.empty(occupied.size, dtype=np.int32)
-        remap[used] = np.arange(len(used), dtype=np.int32)
-        compact = remap[triangles]
         with Usd.EditContext(self.stage, self.layer):
-            sand = _mesh(self.stage, f"{PIT_PATH}/Sand", points[used], compact, normals=normals[used])
-            sand.GetVisibilityAttr().Set(UsdGeom.Tokens.inherited if len(used) else UsdGeom.Tokens.invisible)
-            ids = np.flatnonzero(soil.active)
-            grains = UsdGeom.Points.Get(self.stage, f"{PIT_PATH}/MovingGrains")
-            grains.GetPointsAttr().Set(Vt.Vec3fArray.FromNumpy(np.ascontiguousarray(soil.positions[ids])))
-            grains.GetWidthsAttr().Set(Vt.FloatArray.FromNumpy(np.ascontiguousarray(2 * soil.radii[ids])))
-            grains.GetVisibilityAttr().Set(UsdGeom.Tokens.inherited if len(ids) else UsdGeom.Tokens.invisible)
-            if len(ids):
-                positions = soil.positions[ids]
-                radius = soil.radii[ids, None]
-                bounds = np.stack(((positions - radius).min(axis=0), (positions + radius).max(axis=0)))
-                grains.GetExtentAttr().Set(Vt.Vec3fArray.FromNumpy(np.ascontiguousarray(bounds)))
+            if self._sand is None:
+                self._sand = UsdGeom.Mesh.Define(self.stage, f"{PIT_PATH}/Sand")
+                self._sand.CreateSubdivisionSchemeAttr(UsdGeom.Tokens.none)
+                self._sand.CreateDoubleSidedAttr(True)
+                self._sand.SetNormalsInterpolation(UsdGeom.Tokens.vertex)
+                self._uv = UsdGeom.PrimvarsAPI(self._sand).CreatePrimvar(
+                    "st", Sdf.ValueTypeNames.TexCoord2fArray, UsdGeom.Tokens.faceVarying
+                )
+                self._grains = UsdGeom.Points.Get(self.stage, f"{PIT_PATH}/MovingGrains")
+            # Notify Hydra once, after points, normals, topology and UVs agree.
+            with Sdf.ChangeBlock():
+                if self._published_version != soil.version:
+                    self._publish_bed()
+                    self._published_version = soil.version
+                ids = np.flatnonzero(soil.active)
+                positions, radii = soil.positions[ids], soil.radii[ids]
+                self._grains.GetPointsAttr().Set(Vt.Vec3fArray.FromNumpy(positions))
+                widths = 2 * radii
+                if self._grain_widths is None or not np.array_equal(widths, self._grain_widths):
+                    if self._grain_widths is None or bool(len(widths)) != bool(len(self._grain_widths)):
+                        visibility = UsdGeom.Tokens.inherited if len(ids) else UsdGeom.Tokens.invisible
+                        self._grains.GetVisibilityAttr().Set(visibility)
+                    self._grains.GetWidthsAttr().Set(Vt.FloatArray.FromNumpy(widths))
+                    self._grain_widths = widths
+                if len(ids):
+                    radius = radii[:, None]
+                    bounds = np.stack(((positions - radius).min(axis=0), (positions + radius).max(axis=0)))
+                    self._grains.GetExtentAttr().Set(Vt.Vec3fArray.FromNumpy(bounds))

@@ -1,13 +1,14 @@
 """Fixed-rate hydraulic motion and USD joint kinematics for the sensor demo.
 
 The external project's learned forward models are the free-space dynamics. USD
-receives their integrated state after joint limits and optional basin hard stops.
+receives their integrated state after optional soil loading, joint limits and basin hard stops.
 Only the main thread touches USD or Kit input. The worker owns model history.
 """
 
 import importlib.util
 import json
 import os
+import sys
 import threading
 import time
 from collections import deque
@@ -19,8 +20,8 @@ from scipy.spatial.transform import Rotation
 ROOT = Path(__file__).resolve().parent
 ARM_JOINTS = ("revolute_lift", "revolute_tilt", "revolute_tool")
 SLEW = "revolute_carriage"
-PITCH = "revolute_carriage_pitch"
-JOINTS = (SLEW, *ARM_JOINTS, PITCH)
+JOINTS = (SLEW, *ARM_JOINTS)
+ARM_MODEL = "actuator_pivot"
 DT = 0.01
 GAMEPAD_DEADZONE = 0.30  # Direct valve teleop in Isaac-hydraulic-actuator/sim.py.
 
@@ -40,16 +41,75 @@ def load_source(path, name):
     return module
 
 
-class HydraulicMotion:
-    """Authoritative state: slew, lift, tilt, tool, carriage pitch, in USD radians."""
+class HydraulicSoilGate:
+    """Run the actuator checkout's pressure-limited flow law on the CPU control thread."""
 
-    def __init__(self, initial, limits, *, dynamics=True, repo=None, contact=None):
+    def __init__(self, repo, feedback, stall_nm, *, load_gain=1.0):
+        import torch
+
+        if not np.isfinite(load_gain) or load_gain < 0:
+            raise ValueError("load_gain must be finite and nonnegative")
+        self.load_gain = load_gain
+        repo = actuator_checkout(repo)
+        sys.path.insert(0, str(repo))
+        try:
+            from hydraulic_controller import core
+
+            if Path(core.__file__).resolve().parent.parent != repo:
+                raise RuntimeError(f"A different hydraulic_controller is already loaded from {core.__file__}")
+            self.gate = core.LoadGate(1, "cpu")
+        except (ModuleNotFoundError, AttributeError) as error:
+            raise RuntimeError(f"Soil loading needs the actuator load-gate branch in {repo}. "
+                               "Use --no-soil-load to run the free-motion comparison.") from error
+        finally:
+            sys.path.remove(str(repo))
+        # Research settings, symmetric across valve directions until a weighed-load fit is available.
+        self.gate.stall[:] = torch.tensor(stall_nm, dtype=torch.float32).reshape(1, 3, 1)
+        self.feedback = feedback
+        self.slowed_ticks = 0
+        self.min_speed_factor = np.ones(3)
+        self.peak_abs_solver_torque_nm = np.zeros(3)
+        self.peak_abs_torque_nm = np.zeros(3)
+
+    def reset(self):
+        self.gate.reset(slice(None))
+
+    def apply(self, position, free_velocity):
+        import torch
+
+        solver_torque = self.feedback.torques(position)
+        torque = self.load_gain * solver_torque
+        load = torch.as_tensor(torque, dtype=torch.float32).reshape(1, 3)
+        velocity = torch.as_tensor(free_velocity, dtype=torch.float32).reshape(1, 3)
+        factor = self.gate(load, velocity, DT).numpy()[0]
+        self.peak_abs_solver_torque_nm = np.maximum(self.peak_abs_solver_torque_nm, np.abs(solver_torque))
+        self.peak_abs_torque_nm = np.maximum(self.peak_abs_torque_nm, np.abs(torque))
+        self.min_speed_factor = np.minimum(self.min_speed_factor, factor)
+        self.slowed_ticks += int(np.any((factor < 0.99) & (np.abs(free_velocity) > 0.02)))
+        return free_velocity * factor
+
+    def report(self):
+        return {
+            "stall_nm": self.gate.stall[0, :, 0].tolist(),
+            "load_gain": self.load_gain,
+            "peak_abs_solver_torque_nm": self.peak_abs_solver_torque_nm.tolist(),
+            "peak_abs_torque_nm": self.peak_abs_torque_nm.tolist(),
+            "min_speed_factor": self.min_speed_factor.tolist(),
+            "slowed_ticks": self.slowed_ticks,
+        }
+
+
+class HydraulicMotion:
+    """Integrate the four revolute joints of the fixed-base bucket asset in USD radians."""
+
+    def __init__(self, initial, limits, *, dynamics=True, repo=None, contact=None, soil_gate=None):
         self.initial = np.asarray(initial, dtype=np.float64).copy()
         self.limits = np.asarray(limits, dtype=np.float64)
-        if self.initial.shape != (5,) or self.limits.shape != (5, 2):
-            raise ValueError("Expected five motion channels and five joint limits")
+        if self.initial.shape != (4,) or self.limits.shape != (4, 2):
+            raise ValueError("Expected four motion channels and four joint limits")
         self.contact = contact
-        self.models, self.guard = [], None
+        self.soil_gate = soil_gate
+        self.arm_model = self.slew_model = self.guard = None
         self.inference_ms = deque(maxlen=10000)
         self.steps = self.velocity_clips = self.limit_hits = self.basin_contact_steps = 0
         self.peak_raw_velocity = 0.0
@@ -60,35 +120,45 @@ class HydraulicMotion:
             # Small single-sample networks are faster on one CPU thread; leave the GPU to RTX.
             torch.set_num_threads(1)
             net = load_source(repo / "actuators/hydraulic_actuator.py", "viewer_hydraulic_net").HydraulicActuatorNet
-            for directory, indices, positions, commands in (
-                (
-                    "actuator",
-                    [1, 2, 3, 4],
-                    ["joint_pos_boom", "joint_pos_arm", "joint_pos_bucket", "carriage_pitch"],
-                    ["combined_cmd_lift", "combined_cmd_tilt", "combined_cmd_scoop"],
-                ),
-                ("slew", [0], ["joint_pos_slew"], ["combined_cmd_rotate"]),
-            ):
+
+            def model(directory, positions, commands, joints):
                 path = repo / "models" / directory
                 meta = json.loads((path / "model_meta.json").read_text())
                 if (
                     meta["q_cols"] != positions
                     or meta["u_cols"] != commands
-                    or meta["simulation_joint_names"] != [JOINTS[i] for i in indices]
+                    or meta["simulation_joint_names"] != joints
                 ):
                     raise ValueError(f"Unsupported actuator channel contract: {path}")
-                self.models.append((net(path, device="cpu", sim_dt=DT), indices))
+                return net(path, device="cpu", sim_dt=DT)
+
+            self.arm_model = model(
+                ARM_MODEL,
+                ["joint_pos_boom", "joint_pos_arm", "joint_pos_bucket", "carriage_pitch"],
+                ["combined_cmd_lift", "combined_cmd_tilt", "combined_cmd_scoop"],
+                [*ARM_JOINTS, "revolute_carriage_pitch"],
+            )
+            self.slew_model = model("slew", ["joint_pos_slew"], ["combined_cmd_rotate"], [SLEW])
             guard = load_source(repo / "endstop_guard.py", "viewer_endstop_guard").EndStopGuard
             self.guard = guard(self.limits[1:4], DT)
         self.reset()
 
     def reset(self):
         self.position = self.initial.copy()
-        self.velocity = np.zeros(5)
-        for model, _ in self.models:
-            model.reset()
+        self.velocity = np.zeros_like(self.position)
+        self._model_velocity = self.velocity
+        if self.soil_gate is not None:
+            self.soil_gate.reset()
+        for model in (self.arm_model, self.slew_model):
+            if model is not None:
+                model.reset()
         if self.guard is not None:
             self.guard.reset()
+
+    def arm_velocity(self, position, velocity, valves):
+        # The dev checkpoint includes carriage pitch from the base IMU. The rigid base
+        # has zero pitch and rate relative to its mount; only its three arm axes are driven.
+        return self.arm_model.predict_velocity(np.append(position, 0), np.append(velocity, 0), valves)[:3]
 
     def step(self, command):
         """Advance exactly 10 ms, independent of rendering and wall-clock delays."""
@@ -96,32 +166,38 @@ class HydraulicMotion:
         if command.shape != (4,) or not np.isfinite(command).all() or np.any(np.abs(command) > 1):
             raise ValueError("Expected four finite valve demands in [-1, 1], slew/lift/tilt/tool")
         started = time.perf_counter()
-        velocity = np.r_[command * [0.8, 0.5, 0.5, 0.5], 0.0]
-        for model, indices in self.models:
-            valves = command[1:4] if len(indices) == 4 else command[:1]
-            velocity[indices] = model.predict_velocity(self.position[indices], self.velocity[indices], valves)
+        velocity = command * [0.8, 0.5, 0.5, 0.5]
+        if self.arm_model is not None:
+            velocity[1:] = self.arm_velocity(self.position[1:], self._model_velocity[1:], command[1:])
+        if self.slew_model is not None:
+            velocity[:1] = self.slew_model.predict_velocity(self.position[:1], self._model_velocity[:1], command[:1])
         self.inference_ms.append((time.perf_counter() - started) * 1000)
         if not np.isfinite(velocity).all():
             raise FloatingPointError(f"Non-finite hydraulic prediction at step {self.steps}: {velocity}")
-        if self.contact is not None:
-            # shortcut: hold the base pitch fixed until a contact-aware rocking model is available.
-            velocity[4] = 0.0
         self.peak_raw_velocity = max(self.peak_raw_velocity, float(np.max(np.abs(velocity))))
         self.velocity_clips += int(np.any(np.abs(velocity) > 2.0))
         velocity = np.clip(velocity, -2.0, 2.0)  # same bound as the actuator project's demo
         if self.guard is not None:
             velocity[1:4] = self.guard.apply(self.position[1:4], velocity[1:4], command[1:4])
+        free = velocity
+        if self.soil_gate is not None:
+            velocity = free.copy()
+            velocity[1:4] = self.soil_gate.apply(self.position, free[1:4])
         proposed = self.position + DT * velocity
         target = np.clip(proposed, self.limits[:, 0], self.limits[:, 1])
         at_limit = proposed != target
         self.limit_hits += int(np.any(at_limit))
         self.velocity = np.where(at_limit, 0, velocity)
+        # Only the pressure gate keeps free-motion history. Limits and basin stops
+        # retain their original feedback, including partial travel on a blocked axis.
+        self._model_velocity = self.velocity if self.soil_gate is None else np.where(at_limit, 0, free)
         if self.contact is not None:
             accepted = self.contact.limit(self.position, target)
             blocked = accepted != target
             self.basin_contact_steps += int(np.any(blocked))
             # Feed the learned model the motion actually made during a partial contact step.
             self.velocity[blocked] = (accepted[blocked] - self.position[blocked]) / DT
+            self._model_velocity[blocked] = self.velocity[blocked]
             target = accepted
         self.position = target
         self.steps += 1
@@ -151,7 +227,7 @@ class MotionWorker:
 
     def _run(self):
         try:
-            if self.motion.models:
+            if self.motion.arm_model is not None:
                 import torch
 
                 # OpenMP's thread limit is local to the calling thread on Windows.
@@ -221,6 +297,7 @@ class MotionWorker:
             "velocity_clip_steps": self.motion.velocity_clips,
             "joint_limit_steps": self.motion.limit_hits,
             "basin_contact_steps": self.motion.basin_contact_steps,
+            "soil_load": self.motion.soil_gate.report() if self.motion.soil_gate is not None else None,
             "peak_raw_velocity_rad_s": self.motion.peak_raw_velocity,
             "error": repr(self.error) if self.error else None,
         }
@@ -231,7 +308,7 @@ def percentiles(values):
 
 
 class SceneJoints:
-    """USD joint-frame FK, including the released model's virtual bearing pitch."""
+    """USD joint-frame forward kinematics for the four physical revolute joints."""
 
     def __init__(self, stage):
         from camera_calibration.usd_cameras import ROBOT
@@ -244,10 +321,9 @@ class SceneJoints:
         self.root_inverse = np.linalg.inv(np.asarray(cache.GetLocalToWorldTransform(stage.GetPrimAtPath(ROBOT))).T)
         base_path = f"{ROBOT}/lower_carriage"
         self.base = np.asarray(cache.GetLocalToWorldTransform(stage.GetPrimAtPath(base_path))).T
-        self.initial = np.zeros(5)
-        self.limits = np.array([[-np.inf, np.inf]] * 5)
-        self.limits[4] = np.deg2rad([-3, 3])  # released actuator's rocking USD
-        for name in (*JOINTS[:4], "fix_tool"):
+        self.initial = np.zeros(len(JOINTS))
+        self.limits = np.empty((len(JOINTS), 2))
+        for name in (*JOINTS, "fix_tool"):
             joint = UsdPhysics.Joint.Get(stage, f"{ROBOT}/Joints/{name}")
             if not joint:
                 raise ValueError(f"Missing scene joint: {name}")
@@ -281,9 +357,6 @@ class SceneJoints:
             rotation = np.eye(4)
             if index is not None:
                 rotation[:3, :3] = Rotation.from_rotvec(axis * position[index]).as_matrix()
-                if index == 0:
-                    # Rocking asset: bearing yaw -> roll (zero) -> pitch -> upper carriage.
-                    rotation[:3, :3] @= Rotation.from_euler("y", position[4]).as_matrix()
             world[child] = world[parent] @ parent_frame @ rotation @ child_inverse
         return world
 
@@ -303,12 +376,11 @@ class Gamepad:
     def __init__(self):
         import omni.appwindow
 
-        # Load the local input helper without shadowing the installed newton package.
-        helper = load_source(ROOT / "newton/teleop.py", "viewer_teleop")
+        from kit_input import KitInput, apply_deadzone
+
         self.window = omni.appwindow.get_default_app_window()
-        self.source = helper.KitInput(self.window)
-        self.source.description = self.source.description.replace("keyboard still works", "R resets the pose")
-        self.deadzone = helper.apply_deadzone
+        self.source = KitInput(self.window)
+        self.deadzone = apply_deadzone
         self.previous_reset = False
 
     def read(self):

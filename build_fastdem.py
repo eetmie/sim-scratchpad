@@ -1,6 +1,6 @@
-"""Build the robot's pinned FastDEM adapter locally, with a portable Windows compiler.
+"""Build the robot adapter against the pinned eetmie/FastDEM core.
 
-uv run --no-sync --with cmake --with ninja python build_fastdem.py --llvm-mingw --robot-repo PATH
+uv run --no-sync --with cmake --with ninja python build_fastdem.py --llvm-mingw
 All downloaded source, licenses and build products stay under .cache/fastdem.
 """
 
@@ -16,7 +16,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-FASTDEM_REVISION = "5cd3e2552dba62be14cd8fe83d5c81261eafd12e"
+from mapping_sources import FASTDEM_REVISION, FASTDEM_URL, ROOT, prepare_fastdem, robot_source
+
 NANOGRID_REVISION = "058a6a60aa5c4c681be3428f57dbfc5b8fd57f96"
 LLVM_MINGW_URL = "https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/llvm-mingw-20261117-ucrt-x86_64.zip"
 LLVM_MINGW_SHA256 = "4d002e330a0f703625aa5ccbc37e96f8f824413e163bfc7336774aabd2c3a412"
@@ -56,26 +57,14 @@ def download_source(work, name, url, expected_sha256=None):
 def build(args):
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
-    robot = args.robot_repo.resolve()
-    bench = robot / "native_stack/tools/heightmap_bench"
-    patch = bench / "fastdem-core.patch"
-    adapter = bench / "fastdem_replay.cpp"
-    if not patch.is_file() or not adapter.is_file():
-        raise FileNotFoundError("Pull kaivuriprokkis main before building")
-    core = work / "FastDEM"
-    if not core.is_dir():
-        run("git", "clone", "https://github.com/Ikhyeon-Cho/FastDEM.git", core)
-        run("git", "checkout", FASTDEM_REVISION, cwd=core)
-    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=core, text=True).strip()
-    if revision != FASTDEM_REVISION:
-        raise ValueError(f"Expected FastDEM {FASTDEM_REVISION}; found {revision} in {core}")
-    if subprocess.run(["git", "apply", "--check", str(patch)], cwd=core, capture_output=True).returncode == 0:
-        run("git", "apply", patch, cwd=core)
-    else:
-        run("git", "apply", "--reverse", "--check", patch, cwd=core)
-    paths, manifest = {}, {"fastdem_revision": revision, "nanogrid_revision": NANOGRID_REVISION}
-    for name, url in SOURCES.items():
-        paths[name], manifest[name] = download_source(work, name, url)
+    robot = robot_source(args.robot_repo, near=ROOT.parent)
+    adapter = robot / "native_stack/tools/heightmap_bench/fastdem_replay.cpp"
+    core = prepare_fastdem(work, args.fastdem_repo, near=robot.parent)
+    manifest = {
+        "fastdem_url": FASTDEM_URL,
+        "fastdem_revision": FASTDEM_REVISION,
+        "nanogrid_revision": NANOGRID_REVISION,
+    }
     source = work / "project"
     source.mkdir(exist_ok=True)
     # Preserve the robot adapter verbatim except Windows binary pipe setup.
@@ -91,7 +80,6 @@ def build(args):
     )
     (source / "fastdem_replay.cpp").write_text(cpp, encoding="utf-8")
     manifest["adapter_sha256"] = hashlib.sha256(adapter.read_bytes()).hexdigest()
-    manifest["core_patch_sha256"] = hashlib.sha256(patch.read_bytes()).hexdigest()
     manifest["tool_versions"] = {
         package: importlib.metadata.version(package)
         for package in ("cmake", "ninja")
@@ -134,11 +122,30 @@ if(MSVC)
   target_compile_options(fastdem_core PRIVATE /bigobj)
 endif()
 """
+    native_deps = (
+        os.name != "nt"
+        and shutil.which("pkg-config")
+        and subprocess.run(["pkg-config", "--exists", "eigen3", "yaml-cpp", "spdlog"]).returncode == 0
+    )
+    paths = {}
+    if native_deps:
+        cmake = """cmake_minimum_required(VERSION 3.20)
+project(robot_fastdem LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+add_subdirectory("@core@/fastdem" fastdem-core)
+add_executable(fastdem_replay fastdem_replay.cpp)
+target_link_libraries(fastdem_replay PRIVATE fastdem)
+"""
+    else:
+        for name, url in SOURCES.items():
+            paths[name], manifest[name] = download_source(work, name, url)
     for name, path in {**paths, "core": core}.items():
         cmake = cmake.replace(f"@{name}@", path.as_posix())
     (source / "CMakeLists.txt").write_text(cmake, encoding="utf-8")
     build_dir = work / ("build-mingw" if args.llvm_mingw else "build")
-    configure = ["cmake", "-S", source, "-B", build_dir, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"]
+    configure = ["cmake", "-S", source, "-B", build_dir, "-DCMAKE_BUILD_TYPE=Release"]
+    if not (build_dir / "CMakeCache.txt").exists() and shutil.which("ninja"):
+        configure += ["-G", "Ninja"]
     if args.llvm_mingw:
         if os.name != "nt":
             raise ValueError("The bundled LLVM-MinGW toolchain targets Windows x64")
@@ -151,22 +158,27 @@ endif()
             "-DCMAKE_EXE_LINKER_FLAGS=-static",
         ]
     run(*configure)
-    run("cmake", "--build", build_dir, "--parallel", args.jobs)
+    run("cmake", "--build", build_dir, "--config", "Release", "--parallel", args.jobs)
     (work / "build-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    print("Built:", build_dir / ("fastdem_replay.exe" if os.name == "nt" else "fastdem_replay"))
+    executable = "fastdem_replay.exe" if os.name == "nt" else "fastdem_replay"
+    built = build_dir / executable
+    print("Built:", built if built.is_file() else build_dir / "Release" / executable)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--robot-repo", type=Path, required=True)
+    parser.add_argument(
+        "--robot-repo", type=Path, help="Override discovery of the robot mapper and replay adapter source."
+    )
+    parser.add_argument("--fastdem-repo", type=Path, help="Use this local fork as the source for the pinned commit.")
     parser.add_argument("--work", type=Path, default=Path(__file__).resolve().parent / ".cache/fastdem")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument(
         "--llvm-mingw", action="store_true", help="Download a portable Windows C++ toolchain; no admin required"
     )
     args = parser.parse_args()
-    if not shutil.which("cmake") or not shutil.which("ninja"):
-        parser.error("CMake and Ninja are required; see the uv command in this script's docstring")
+    if not shutil.which("cmake") or (args.llvm_mingw and not shutil.which("ninja")):
+        parser.error("CMake is required, and LLVM-MinGW also needs Ninja; see the uv command in the docstring")
     build(args)
 
 

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from hydraulic_motion import DT, HydraulicMotion, MotionWorker, SceneJoints
+from hydraulic_motion import DT, HydraulicMotion, HydraulicSoilGate, MotionWorker, SceneJoints, actuator_checkout
 from ir_views import scaled_camera
 from launch_3dgs import parse_arguments
 
@@ -24,7 +24,10 @@ def test_gamepad_cli_and_replay_are_separate():
     assert (live.ros_time, live.ir_width) == ("wall", 224)
     remap = ["-r", "/excavator/command:=/test/command"]
     assert parse_arguments(["--headless", "--mode", "gamepad", "--ros", "--ros-args", *remap]).ros_args == remap
-    for argv in (["--nodynamics"], ["--ir-width", "0"]):
+    assert parse_arguments(["--mode", "gamepad", "--no-soil-load"]).no_soil_load
+    assert parse_arguments(["--mode", "gamepad", "--soil-stall-nm", "12", "8", "3"]).soil_stall_nm == [12, 8, 3]
+    for argv in (["--nodynamics"], ["--ir-width", "0"], ["--mode", "replay", "--no-soil-load"],
+                 ["--mode", "gamepad", "--soil-stall-nm", "inf", "8", "3"]):
         with pytest.raises(SystemExit):
             parse_arguments(argv)
 
@@ -68,7 +71,7 @@ def test_joint_fk_reconstructs_initial_cad_pose_and_keeps_pins_connected():
     for path, matrix in initial.items():
         expected = UsdGeom.Xformable(stage.GetPrimAtPath(path)).GetLocalTransformation()
         np.testing.assert_allclose(matrix, expected, atol=7e-7)
-    q = rig.initial + [0.3, 0.1, -0.2, 0.2, 0.02]
+    q = rig.initial + [0.3, 0.1, -0.2, 0.2]
     rig.apply(q)
     cache = UsdGeom.XformCache()
     for parent, child, pframe, cinverse, _, _ in rig.joints:
@@ -81,10 +84,10 @@ def test_joint_fk_reconstructs_initial_cad_pose_and_keeps_pins_connected():
 
 
 def test_limit_contact_has_zero_velocity_and_reset_clears_state():
-    motion = HydraulicMotion(np.zeros(5), np.array([[-0.02, 0.02]] * 5), dynamics=False)
+    motion = HydraulicMotion(np.zeros(4), np.array([[-0.02, 0.02]] * 4), dynamics=False)
     for _ in range(10):
         motion.step(np.ones(4))
-    np.testing.assert_allclose(motion.position, [0.02] * 4 + [0])
+    np.testing.assert_allclose(motion.position, [0.02] * 4)
     np.testing.assert_array_equal(motion.velocity, 0)
     motion.step(-np.ones(4))
     assert np.all(motion.position[:4] < 0.02)
@@ -101,14 +104,14 @@ def test_partial_basin_contact_reports_the_velocity_used_by_the_model():
             result[1] = min(result[1], 0.002)
             return result
 
-    motion = HydraulicMotion(np.zeros(5), np.array([[-1, 1]] * 5), dynamics=False, contact=Floor())
+    motion = HydraulicMotion(np.zeros(4), np.array([[-1, 1]] * 4), dynamics=False, contact=Floor())
     def predict_velocity(position, velocity, valves):
         assert position[3] == velocity[3] == 0
         return np.r_[0.5 * valves, -0.5]
 
-    motion.models = [(SimpleNamespace(predict_velocity=predict_velocity), [1, 2, 3, 4])]
+    motion.arm_model = SimpleNamespace(predict_velocity=predict_velocity)
     motion.step([0, 1, 0, 0])
-    assert motion.position[4] == motion.velocity[4] == 0
+    assert motion.position.shape == motion.velocity.shape == (4,)
     assert motion.position[1] == pytest.approx(0.002)
     assert motion.velocity[1] == pytest.approx(0.002 / DT)
     motion.step([0, 1, 0, 0])
@@ -118,8 +121,40 @@ def test_partial_basin_contact_reports_the_velocity_used_by_the_model():
     assert motion.velocity[1] == pytest.approx(-0.5)
 
 
+@pytest.mark.parametrize("gain", [1.0, 0.06])
+def test_external_load_gate_slows_only_physical_arm_motion_and_resets(gain):
+    try:
+        repo = actuator_checkout()
+    except FileNotFoundError as error:
+        pytest.skip(str(error))
+    torque = np.array([-9. / gain, 0., 0.])
+    feedback = SimpleNamespace(torques=lambda position: torque)
+    gate = HydraulicSoilGate(repo, feedback, [12, 8, 3], load_gain=gain)
+    rig = SceneJoints(scene())
+    motion = HydraulicMotion(rig.initial, rig.limits, dynamics=False, soil_gate=gate)
+    history = []
+
+    def predict(position, velocity, valves):
+        history.append(velocity.copy())
+        return [0.5, 0.25, 0.125, 0.01]
+
+    motion.arm_model = SimpleNamespace(predict_velocity=predict, reset=lambda: None)
+    for _ in range(2):
+        motion.step([0.25, 1, 1, 1])
+        np.testing.assert_allclose(motion.velocity, [0.2, 0.25, 0.25, 0.125])
+    np.testing.assert_allclose(history[1], [0.5, 0.25, 0.125, 0.0])
+    assert gate.report()["slowed_ticks"] == 2
+    np.testing.assert_allclose(gate.report()["peak_abs_solver_torque_nm"], np.abs(torque))
+    np.testing.assert_allclose(gate.report()["peak_abs_torque_nm"], [9, 0, 0])
+    torque[:] = 0
+    motion.reset()
+    motion.step([0.25, 1, 1, 1])
+    np.testing.assert_array_equal(history[-1], 0)
+    np.testing.assert_allclose(motion.velocity, [0.2, 0.5, 0.25, 0.125])
+
+
 def test_worker_advances_while_main_thread_waits_for_a_slow_frame():
-    motion = HydraulicMotion(np.zeros(5), np.array([[-10, 10]] * 5), dynamics=False)
+    motion = HydraulicMotion(np.zeros(4), np.array([[-10, 10]] * 4), dynamics=False)
     worker = MotionWorker(motion)
     worker.sample([1, 0, 0, 0])
     worker.start()
@@ -135,7 +170,7 @@ def test_worker_advances_while_main_thread_waits_for_a_slow_frame():
 
 
 def test_worker_returns_reset_pose_while_the_model_is_resetting(monkeypatch):
-    motion = HydraulicMotion(np.zeros(5), np.array([[-10, 10]] * 5), dynamics=False)
+    motion = HydraulicMotion(np.zeros(4), np.array([[-10, 10]] * 4), dynamics=False)
     motion.step([1, 0, 0, 0])
     worker = MotionWorker(motion)
     resetting, resume = Event(), Event()
@@ -161,7 +196,7 @@ def test_worker_returns_reset_pose_while_the_model_is_resetting(monkeypatch):
 
 
 def test_worker_reports_model_failure():
-    motion = HydraulicMotion(np.zeros(5), np.array([[-10, 10]] * 5), dynamics=False)
+    motion = HydraulicMotion(np.zeros(4), np.array([[-10, 10]] * 4), dynamics=False)
     worker = MotionWorker(motion)
     worker.sample([float("nan")] * 4)
     worker.start()
@@ -188,7 +223,7 @@ def test_ros_valves_validate_direction_and_expire_on_the_control_thread(monkeypa
         bridge.receive_valves(SimpleNamespace(data=bad))
     assert bridge.valves() == (0.5, -0.4, 0.3, -0.2)
 
-    motion = HydraulicMotion(np.zeros(5), np.array([[-10, 10]] * 5), dynamics=False)
+    motion = HydraulicMotion(np.zeros(4), np.array([[-10, 10]] * 4), dynamics=False)
     worker = MotionWorker(motion, valve_source=bridge.valves)
     worker.start()
     try:

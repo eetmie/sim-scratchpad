@@ -30,6 +30,4 @@ current policy for comparison work. It is mutually exclusive with `--config`.
 Replay generation and real-versus-sim comparisons continue to require recordings.
 Normal demos use `uv run --no-sync python launch_3dgs.py --mode replay`.
 
-Edit `pipeline.json` for simulator filter experiments. The older ROS-side C++
-mapping prototype in `ros2/mapping.launch.py` still has its own projection
-parameters; the calibrated viewer's `--ros` mode publishes the simulator's maps.
+Edit `pipeline.json` for simulator filter experiments. The calibrated viewer publishes the resulting maps over ROS 2.

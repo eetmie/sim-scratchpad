@@ -1,7 +1,7 @@
 """D435i optical depth and dataset-shaped terrain maps for the registered USD scene.
 
 Run ``python depth_mapping.py --help`` for a single capture, or use the live
-``launch_3dgs.py --demo`` viewer. All USD edits are transient.
+``launch_3dgs.py --mode gamepad`` viewer. All USD edits are transient.
 """
 
 import argparse

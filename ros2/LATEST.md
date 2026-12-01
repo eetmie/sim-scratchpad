@@ -14,13 +14,13 @@ ROS runtime. The operator's RViz terrain button is a small panel built on the RV
 The tested machine uses Isaac Lab at `C:\IsaacLab`, its Isaac Sim 6.2 Python
 environment, the robot checkout at `%USERPROFILE%\Documents\kaivuriprokkis`,
 and the actuator checkout at `%USERPROFILE%\Documents\Isaac-hydraulic-actuator`.
-Fetch the cut-out USDZ with Git LFS and build the pinned Windows FastDEM adapter
+The cutout USDZ is included in the checkout. Build the pinned Windows FastDEM adapter
 if it is missing. In the scratchpad root, run `run_isaac_ros.bat` from CMD.
-The batch file uses those checkout paths and launches through Isaac Lab's
+The batch file discovers the robot checkout by name or `KAIVURI_REPO` and launches through Isaac Lab's
 `uv` environment. Run the build command once when the adapter is missing.
 
 ```cmd
-uv run --no-sync --with cmake --with ninja python build_fastdem.py --llvm-mingw --robot-repo "%USERPROFILE%\Documents\kaivuriprokkis"
+uv run --no-sync --with cmake --with ninja python build_fastdem.py --llvm-mingw
 run_isaac_ros.bat
 ```
 
@@ -52,17 +52,17 @@ has zero publishers.
 
 ## Ubuntu setup and launch
 
-Use this checkout with its LFS assets and Isaac Lab's existing Python 3.12 / Isaac Sim 6.2
+Use this checkout with Isaac Lab's existing Python 3.12 / Isaac Sim 6.2
 environment. Clone the matching `kaivuriprokkis` checkout as well. Camera/filter
-settings and the small motion demo are included; no dataset copy is required. The existing
-`ros2/setup_ws.sh` is for the separate ROS-side depth mapper; it is unnecessary here.
+settings and the small motion demo are included; no dataset copy is required.
 
-Set `KAIVURI_REPO` to your robot checkout in the simulator terminal. If the
+The simulator discovers a checkout named `kaivuriprokkis` or uses `KAIVURI_REPO`. If the
 checkout lacks a native Linux adapter, build one in the scratchpad.
 
 ```bash
-export KAIVURI_REPO="$HOME/GitHub/kaivuriprokkis"  # use your checkout location
-uv run --no-sync --with cmake --with ninja python build_fastdem.py --robot-repo "$KAIVURI_REPO"
+# kaivuriprokkis and FastDEM can live beside this checkout or in ~/GitHub.
+# Set KAIVURI_REPO or FASTDEM_REPO for custom locations.
+python build_fastdem.py
 ```
 
 In a **clean simulator terminal**, without `/opt/ros/*` sourced:
@@ -84,7 +84,6 @@ and mapper allow. In source-time replay the bundled profile otherwise paces
 paired captures at 5 Hz. Replay headers keep the
 original exposure times. Add `--frames 280 --depth-out logs/ros-rviz/pre-soil`
 to save stage timings and complete a repeatable benchmark.
-[Headless performance journal](../DEVELOPING.md#headless-performance-journal-2026-11-27)
 
 `run_latest.sh` selects Isaac's bundled Jazzy and Fast DDS using the existing `ros_env.sh`.
 `--ros` implies `--depth-maps` and requires the robot backend. The launcher checks
@@ -145,12 +144,13 @@ excavator_rviz → Terrain** and save the layout. Pass `rviz_config:=/path/to/yo
 to `view_latest.launch.py` to open it. Other ROS clients can request the same reset with
 `ros2 service call /fastdem/reset_map std_srvs/srv/Trigger '{}'`.
 
-**Do not also run `view_excavator.launch.py`, `mapping.launch.py`, `heightmap_image.py`,
-or another `/clock` publisher for this source.** The viewer owns the complete TF tree and
-map outputs. The new launch does not start robot_state_publisher, the older camera TF,
-the older cabin-only estimator, or teleop.
+The simulator publishes the TF tree and the maps. Start the joystick mapper separately for teleop.
 
 ## Headless gamepad teleop
+
+For simultaneous Isaac viewport and RViz inspection, use the same operator
+launches and run the simulator with `--ros-teleop` in place of `--headless`.
+The joystick continues to drive the simulated machine when RViz has focus.
 
 Run these commands from the scratchpad checkout. Use the ROS domain and Fast DDS
 settings above on both machines. For two machines, enable discovery across the network.
@@ -334,6 +334,6 @@ local mapping still consume GPU/CPU time.
 
 The adapter reads the paused USD poses authored by replay or Kit gamepad control. Playing the physics timeline
 is rejected because live PhysX/Fabric pose synchronization has not been integrated.
-ROS valve commands and action recording remain integration work.
+ROS valve commands drive gamepad mode.
 On Ubuntu 26.04, the bundled Jazzy bridge and the system Lyrical RViz were
 verified together with both IR images, calibration, maps, and TF at matching capture stamps.
