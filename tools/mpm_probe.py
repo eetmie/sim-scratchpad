@@ -22,11 +22,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 FRAME = 0.03
-PLATE = 0.004  # bucket plate half thickness [m]
 
 
-def bucket_plates():
-    """Box per profile segment plus two side plates, in the bucket frame: (centre, quaternion xyzw, half extents)."""
+def bucket_plates(PLATE):
+    """Box per profile segment plus two side plates, in the bucket frame: (centre, quaternion xyzw, half extents).
+
+    PLATE is the half thickness; the plates grow outward, so the inside of the bucket stays the traced shape.
+    """
     from soil import HALF_WIDTH, PROFILE
 
     plates = []
@@ -55,6 +57,7 @@ def main():
     parser.add_argument("--friction", type=float, default=math.tan(math.radians(35)))
     parser.add_argument("--density", type=float, default=1500.0)
     parser.add_argument("--iterations", type=int, default=50)
+    parser.add_argument("--plate", type=float, default=0.004, help="Bucket plate half thickness [m].")
     parser.add_argument("--speed", type=float, default=1.0, help="Replay the path this many times faster.")
     parser.add_argument("--frames", type=int, help="Stop after this many recorded frames.")
     parser.add_argument("--save-frames", action="store_true", help="Keep particle positions for a video.")
@@ -101,7 +104,7 @@ def main():
                                   hx=extent[0], hy=extent[1], hz=extent[2])
     bucket = builder.add_body(is_kinematic=True, label="bucket")
     steel = newton.ModelBuilder.ShapeConfig(density=0.0, mu=0.4)
-    for centre, quaternion, extent in bucket_plates():
+    for centre, quaternion, extent in bucket_plates(args.plate):
         builder.add_shape_box(bucket, cfg=steel, xform=wp.transform(tuple(float(v) for v in centre), wp.quat(*map(float, quaternion))),
                               hx=float(extent[0]), hy=float(extent[1]), hz=float(extent[2]))
     model = builder.finalize()
