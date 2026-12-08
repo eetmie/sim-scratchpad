@@ -57,6 +57,7 @@ def main():
     parser.add_argument("--iterations", type=int, default=50)
     parser.add_argument("--speed", type=float, default=1.0, help="Replay the path this many times faster.")
     parser.add_argument("--frames", type=int, help="Stop after this many recorded frames.")
+    parser.add_argument("--save-frames", action="store_true", help="Keep particle positions for a video.")
     parser.add_argument("--out", type=Path, default=ROOT / "logs/mpm_probe")
     args = parser.parse_args()
 
@@ -75,13 +76,17 @@ def main():
     builder = newton.ModelBuilder(up_axis=newton.Axis.Z, gravity=(0.0, 0.0, -9.81))
     SolverImplicitMPM.register_custom_attributes(builder)
     spacing = args.voxel / args.per_voxel
-    counts = np.floor(np.array((*PIT_SIZE, DEPTH)) / spacing).astype(int)
+    top = float(recording["h0"][recording["block"]].max()) - floor if "h0" in recording else DEPTH
+    counts = np.floor(np.array((*PIT_SIZE, top)) / spacing).astype(int)
     lower = np.array((*(PIT_CENTER - counts[:2] * spacing / 2), floor)) + spacing / 2
-    builder.add_particle_grid(
-        pos=wp.vec3(*lower), rot=wp.quat_identity(), vel=wp.vec3(0.0),
-        dim_x=int(counts[0]), dim_y=int(counts[1]), dim_z=int(counts[2]),
-        cell_x=spacing, cell_y=spacing, cell_z=spacing,
-        mass=args.density * spacing**3, jitter=0.5 * spacing, radius_mean=spacing / 2)
+    grid = np.stack(np.meshgrid(*(np.arange(n) * spacing for n in counts), indexing="ij"), -1).reshape(-1, 3) + lower
+    grid += np.random.default_rng(0).uniform(-0.25, 0.25, grid.shape) * spacing
+    if "h0" in recording:  # start from the recorded bed
+        cell, origin, bed = float(recording["cell"]), recording["origin"], recording["h0"]
+        ix, iy = (np.clip(((grid[:, i] - origin[i]) / cell).astype(int), 0, bed.shape[0] - 1) for i in (0, 1))
+        grid = grid[grid[:, 2] < bed[iy, ix]]
+    builder.add_particles(pos=grid.tolist(), vel=[(0.0, 0.0, 0.0)] * len(grid), mass=[args.density * spacing**3] * len(grid),
+                          radius=[spacing / 2] * len(grid))
     wood = newton.ModelBuilder.ShapeConfig(density=0.0, mu=0.6)
     wall = 0.02
     builder.add_shape_box(body=-1, cfg=wood, xform=wp.transform((*PIT_CENTER, floor - wall), wp.quat_identity()),
@@ -133,7 +138,7 @@ def main():
     count = model.particle_count
     print(f"{count} particles, voxel {args.voxel * 1000:.0f} mm, dt {dt * 1000:.1f} ms", flush=True)
 
-    wrench, step_ms, carried = [], [], []
+    wrench, step_ms, carried, frames = [], [], [], []
     for index in range(len(ticks)):
         place(index)
         started = time.perf_counter()
@@ -151,12 +156,18 @@ def main():
             wrench.append((force.sum(0), np.cross(points[on_bucket], force).sum(0)))
             height = state.particle_q.numpy()[:, 2]
             carried.append(float((height > rim + 0.05).sum() * spacing**3 * 1e6))
+            if args.save_frames and (index // args.substeps) % 2:
+                frames.append(state.particle_q.numpy().astype(np.float32))
     particles = state.particle_q.numpy()
     wrench = np.array(wrench)
     step_ms = np.array(step_ms[5:])
     args.out.mkdir(parents=True, exist_ok=True)
     np.savez(args.out / "mpm.npz", wrench=wrench, carried_ml=np.array(carried), particles=particles,
              step_ms=step_ms, rim=rim, floor=floor)
+    if frames:  # every second recorded frame, for tools/mpm_video.py
+        np.save(args.out / "frames.npy", np.array(frames))
+        np.savez(args.out / "frames_meta.npz", q=recording["q"][2::2][: len(frames)], phase=recording["phase"][2::2][: len(frames)],
+                 width=spacing)
     simulated = len(ticks) * dt
     report = {
         "particles": count, "voxel_m": args.voxel, "dt_s": dt, "simulated_s": simulated,
