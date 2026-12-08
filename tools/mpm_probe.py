@@ -72,9 +72,11 @@ def keep_in_kernel():
         return hit
 
     @wp.kernel
-    def keep_in(profile: wp.array[wp.vec2], centre: wp.vec2, pose: wp.transform, twist: wp.spatial_vector,
-                q: wp.array[wp.vec3], qd: wp.array[wp.vec3], inside: wp.array[int]):
+    def keep_in(profile: wp.array[wp.vec2], centre: wp.vec2, bucket: int, body_q: wp.array[wp.transform],
+                body_qd: wp.array[wp.spatial_vector], q: wp.array[wp.vec3], qd: wp.array[wp.vec3], inside: wp.array[int]):
         i = wp.tid()
+        pose = body_q[bucket]
+        twist = body_qd[bucket]
         local = wp.transform_point(wp.transform_inverse(pose), q[i])
         p = wp.vec2(local[1], local[2])
         now = int(0)
@@ -107,6 +109,20 @@ def keep_in_kernel():
     return keep_in, wp.array(PROFILE, dtype=wp.vec2), wp.vec2(*map(float, PROFILE.mean(0)))
 
 
+def follow_kernel():
+    """Warp kernel that puts the bucket on the next pose of its path, so a captured step needs nothing from the host."""
+    import warp as wp
+
+    @wp.kernel
+    def follow(path_q: wp.array[wp.transform], path_qd: wp.array[wp.spatial_vector], tick: wp.array[int], bucket: int,
+               body_q: wp.array[wp.transform], body_qd: wp.array[wp.spatial_vector]):
+        body_q[bucket] = path_q[tick[0]]
+        body_qd[bucket] = path_qd[tick[0]]
+        tick[0] = tick[0] + 1
+
+    return follow
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("dig", type=Path)
@@ -116,6 +132,11 @@ def main():
     parser.add_argument("--friction", type=float, default=math.tan(math.radians(35)))
     parser.add_argument("--density", type=float, default=1500.0)
     parser.add_argument("--iterations", type=int, default=50)
+    parser.add_argument("--tolerance", type=float, default=1.0e-4)
+    parser.add_argument("--grid-type", default="sparse", choices=("sparse", "fixed", "dense"))
+    parser.add_argument("--max-cells", type=int, default=-1, help="Active grid cell budget; needed for --graph.")
+    parser.add_argument("--graph", action="store_true", help="Record one step as a CUDA graph and replay it.")
+    parser.add_argument("--timers", action="store_true", help="Print the solver's own section timings.")
     parser.add_argument("--plate", type=float, default=0.004, help="Bucket plate half thickness [m].")
     parser.add_argument("--keep-in", action="store_true", help="Put sand that slips through the bucket steel back inside.")
     parser.add_argument("--speed", type=float, default=1.0, help="Replay the path this many times faster.")
@@ -173,8 +194,11 @@ def main():
     config = SolverImplicitMPM.Config()
     config.voxel_size = args.voxel
     config.max_iterations = args.iterations
-    solver = SolverImplicitMPM(model, config)
-    state, other = model.state(), model.state()
+    config.tolerance = args.tolerance
+    config.grid_type = args.grid_type
+    config.max_active_cell_count = args.max_cells
+    solver = SolverImplicitMPM(model, config, enable_timers=args.timers)
+    state = model.state()
 
     # Bucket pose and twist for every substep, from the 30 ms recording.
     times = np.arange(len(poses)) * FRAME / args.speed
@@ -187,15 +211,13 @@ def main():
     previous_rotation = Rotation.concatenate([slerp(0.0), rotation[:-1]])
     linear = (position - previous_position) / dt
     angular = (rotation * previous_rotation.inv()).as_rotvec() / dt
+    path_q = wp.array(np.hstack((position, rotation.as_quat())), dtype=wp.transform)
+    path_qd = wp.array(np.hstack((linear, angular)), dtype=wp.spatial_vector)
+    tick = wp.zeros(1, dtype=int)
+    follow = follow_kernel()
 
-    def place(index):
-        body_q, body_qd = state.body_q.numpy(), state.body_qd.numpy()
-        body_q[bucket] = (*position[index], *rotation[index].as_quat())
-        body_qd[bucket] = (*linear[index], *angular[index])
-        state.body_q.assign(body_q)
-        state.body_qd.assign(body_qd)
-
-    place(0)
+    wp.launch(follow, dim=1, inputs=[path_q, path_qd, tick, bucket, state.body_q, state.body_qd])
+    tick.zero_()
     solver.reset(state) if hasattr(solver, "reset") else None
     bucket_collider = int(np.flatnonzero(solver.collider_body_index.numpy() == bucket)[0])
     count = model.particle_count
@@ -204,20 +226,25 @@ def main():
     wrench, step_ms, carried, frames = [], [], [], []
     was_inside = wp.zeros(count, dtype=int)
     kernel, profile, centre = keep_in_kernel()
-    for index in range(len(ticks)):
-        place(index)
-        started = time.perf_counter()
-        solver.step(state, other, None, None, dt)
-        solver.project_outside(other, other, dt)
+
+    def step():
+        wp.launch(follow, dim=1, inputs=[path_q, path_qd, tick, bucket, state.body_q, state.body_qd])
+        solver.step(state, state, None, None, dt)
+        solver.project_outside(state, state, dt)
         if args.keep_in:
-            wp.launch(kernel, dim=count, inputs=[profile, centre, wp.transform(*position[index], *rotation[index].as_quat()),
-                                                 wp.spatial_vector(*linear[index], *angular[index]),
-                                                 other.particle_q, other.particle_qd, was_inside])
+            wp.launch(kernel, dim=count, inputs=[profile, centre, bucket, state.body_q, state.body_qd,
+                                                 state.particle_q, state.particle_qd, was_inside])
+
+    graph = None
+    if args.graph:  # recording does not run the step, so nothing is skipped
+        with wp.ScopedCapture() as capture:
+            step()
+        graph = capture.graph
+    for index in range(len(ticks)):
+        started = time.perf_counter()
+        wp.capture_launch(graph) if graph else step()
         wp.synchronize()
         step_ms.append((time.perf_counter() - started) * 1000)
-        other.body_q.assign(state.body_q)
-        other.body_qd.assign(state.body_qd)
-        state, other = other, state
         if index % args.substeps == args.substeps - 1:
             impulses, points, colliders = (a.numpy() for a in solver.collect_collider_impulses(state))
             on_bucket = colliders == bucket_collider
@@ -227,6 +254,7 @@ def main():
             carried.append(float((height > rim + 0.05).sum() * spacing**3 * 1e6))
             if args.save_frames and (index // args.substeps) % 2:
                 frames.append(state.particle_q.numpy().astype(np.float32))
+    solver.check_sparse_grid_rebuild_status()  # raises if --max-cells was too small
     particles = state.particle_q.numpy()
     wrench = np.array(wrench)
     step_ms = np.array(step_ms[5:])
