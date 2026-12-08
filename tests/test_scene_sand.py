@@ -754,3 +754,25 @@ def test_cutting_resistance_follows_depth_not_speed():
         assert not force(0.04, 0.0).any()  # a parked bucket is not pushed
     finally:
         controller.close()
+
+
+def test_a_carried_load_weighs_what_it_should():
+    stage, _ = scene()
+    controller = SandController(stage, device="cpu")
+    try:
+        soil = controller.soil
+        bucket = np.eye(4)
+        bucket[3, :3] = (0.5, 0.0, 0.3)
+        soil.active[:3] = 1
+        soil.volumes[:3] = 1e-4
+        soil.positions[:2] = bucket[3, :3] + (0.0, 0.03, -0.06)  # inside the cavity
+        soil.positions[2] = bucket[3, :3] + (0.2, 0.03, -0.06)  # beside the bucket
+        weight = 2 * 1e-4 * controller.parameters["bulk_density"] * 9.81
+        force, moment = controller._carried_weight(bucket, 0.0)
+        np.testing.assert_allclose(force, (0, 0, -weight))
+        np.testing.assert_allclose(moment, np.cross(soil.positions[0], force), atol=1e-9)
+        # Only the share the grain impulses did not already report is added.
+        assert controller._carried_weight(bucket, -0.25 * weight)[0][2] == pytest.approx(-0.75 * weight)
+        assert not controller._carried_weight(bucket, -2 * weight).any()
+    finally:
+        controller.close()
