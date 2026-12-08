@@ -3,10 +3,11 @@
 import math
 
 import numpy as np
+from scipy.spatial import ConvexHull
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade, Vt
 
 from sand_random import LOAD_GAINS, SOIL_PARAMETERS, load_config, random_soil, random_terrain, terrain_surface
-from soil import HALF_WIDTH
+from soil import HALF_WIDTH, PROFILE
 from world_contact import COLLISION_SCOPE, WorldColliders
 
 PIT_PATH = "/Environment/SandPit"
@@ -25,6 +26,11 @@ RIM_WIDTH = 0.010  # Wooden border in the scan fit.
 OVERLAP = 0.0015
 MAX_FRAME_DT = 0.25
 CUT_EDGE = np.array((0.0, 0.093, -0.085))  # middle of the bucket's cutting edge, from soil.PROFILE
+_mouth = PROFILE[-1] - PROFILE[0]
+_out = np.array((-_mouth[1], _mouth[0])) / np.linalg.norm(_mouth)
+_out *= -np.sign(_out @ (PROFILE.mean(axis=0) - PROFILE[0]))
+# Half-planes (a, b, c with a*y + b*z + c <= 0) of the bucket cavity plus a 3 cm heap above its mouth.
+_CAVITY = ConvexHull(np.vstack((PROFILE, PROFILE[[0, -1]] + 0.03 * _out))).equations
 CUT_SPEED = 0.02  # [m/s] below this the cutting resistance fades, so a parked bucket is not pushed
 GRAIN_COLOR = (0.36, 0.24, 0.13)  # shortcut: brighter than the bed to offset shadows between spheres, fitted by eye to one render
 _yaw = math.radians(PIT_YAW_DEG)
@@ -423,12 +429,14 @@ class SandController:
             pose = np.array((*position, *rotation.GetImaginary(), rotation.GetReal()), dtype=np.float32)
             self.soil.step(pose, delta_time / steps)
         cut = self._cutting_wrench(self.previous_transform, matrix, delta_time)
+        after = np.asarray(matrix)
         self.previous_transform = matrix
         changed = self.soil.version != version or self.soil.active.any()
         if self.feedback is not None:
             if changed:
                 # All substeps share a fixed moment origin. Read once per active frame.
-                self.feedback.update(self.soil.bucket_impulse.numpy() / delta_time + cut, sampled_at)
+                wrench = self.soil.bucket_impulse.numpy() / delta_time
+                self.feedback.update(wrench + cut + self._carried_weight(after, wrench[0, 2]), sampled_at)
                 self.soil.bucket_impulse.zero_()
             else:
                 self.feedback.reset()
@@ -464,6 +472,28 @@ class SandController:
         force = (-heading * gain * 0.5 * self.parameters["bulk_density"] * 9.81 * passive * depth_squared
                  * 2 * HALF_WIDTH * math.tanh(speed / CUT_SPEED))
         return np.array((force, np.cross((edge @ after)[:3], force)))
+
+    def _carried_weight(self, bucket, reported):
+        """The part of the load's weight that the grain impulses leave out [N, N·m about the world origin].
+
+        Only grains touching the shell push on it, so a full bucket reported about half its load:
+        the grains stacked on them are held up by position corrections, which carry no momentum.
+        ``reported`` is the vertical force the impulses already gave.
+        """
+        soil = self.soil
+        active = soil.active != 0
+        local = (np.c_[soil.positions[active], np.ones(active.sum())] @ np.linalg.inv(bucket))[:, :3]
+        inside = (np.abs(local[:, 0]) <= HALF_WIDTH) & (local[:, 1:] @ _CAVITY[:, :2].T + _CAVITY[:, 2] <= 0).all(axis=1)
+        mass = soil.volumes[active][inside] * self.parameters["bulk_density"]
+        weight = 9.81 * float(mass.sum())
+        # shortcut: sand still resting on the bed counts as carried while the bucket is buried; the
+        # error is at most one bucketful during the scoop. Track support if digging loads need to be exact.
+        missing = float(np.clip(weight + reported, 0, weight))
+        if not missing:
+            return np.zeros((2, 3))
+        force = np.array((0.0, 0.0, -missing))
+        centre = (mass[:, None] * soil.positions[active][inside]).sum(axis=0) / mass.sum()
+        return np.array((force, np.cross(centre, force)))
 
     def _publish_bed(self):
         soil = self.soil
