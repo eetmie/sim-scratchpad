@@ -17,6 +17,35 @@ from depth_mapping import (
 )
 
 
+def test_floating_base_keeps_terrain_registered_while_camera_pitches():
+    from pxr import Usd, UsdGeom
+    from camera_calibration.usd_cameras import ROBOT
+    from robot_mapping import ROOT, UsdRobotPose
+
+    stage = Usd.Stage.Open(str(ROOT / "demo_env.usd"), load=Usd.Stage.LoadNone)
+    stage.Load(ROBOT)
+    stage.SetEditTarget(stage.GetSessionLayer())
+    base = stage.GetPrimAtPath(f"{ROBOT}/lower_carriage")
+    camera = stage.GetPrimAtPath(f"{ROBOT}/upper_carriage/cam_cabin")
+    rig = UsdRobotPose(stage, None, -0.0245, tip=[0, 0, 0])
+    anchor = np.asarray(UsdGeom.XformCache().GetLocalToWorldTransform(base)).T.copy()
+    point_world = np.array([0.6, 0.1, -0.05, 1.0])
+
+    def observe():
+        pose = np.asarray(UsdGeom.XformCache().GetLocalToWorldTransform(camera)).T
+        _, cameras, _, registration = rig.sample({"cabin": pose}, map_base=anchor)
+        return registration, cameras["cabin"], cameras["cabin"] @ np.linalg.solve(pose, point_world)
+
+    initial, camera_before, point_before = observe()
+    root = UsdGeom.Xformable(stage.GetPrimAtPath(ROBOT))
+    root.AddTranslateOp(opSuffix="testSlip").Set((-0.04, 0.01, 0.03))
+    root.AddRotateYOp(opSuffix="testPitch").Set(-14.)
+    tilted, camera_after, point_after = observe()
+    assert not np.allclose(camera_before, camera_after)
+    np.testing.assert_array_equal(initial, tilted)
+    np.testing.assert_allclose(point_before, point_after, atol=1e-8)
+
+
 @pytest.mark.parametrize("cuda", [False, True])
 def test_panel_upload_preserves_pixels_and_size_after_resize(cuda):
     panel = DepthMapping.__new__(DepthMapping)

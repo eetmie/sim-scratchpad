@@ -92,13 +92,12 @@ class SandTextureTest(unittest.TestCase):
         rotated_var_y = np.sum(rotated*(yy-(25-0.012/0.11*51))**2) / rotated.sum()
         self.assertGreater(rotated_var_x, 3*rotated_var_y)
 
-    def test_material_uses_srgb_texture_as_captured_radiance(self):
+    def test_material_lights_the_srgb_texture_so_the_sand_takes_shadows(self):
         stage = Usd.Stage.CreateInMemory()
         material = create_sand_material(stage, "/Sand", "assets/sand/sand_color.png")
         self.assertTrue(material)
         surface = UsdShade.Shader(stage.GetPrimAtPath("/Sand/Surface"))
         texture = UsdShade.Shader(stage.GetPrimAtPath("/Sand/ColorTexture"))
-        self.assertEqual(tuple(surface.GetInput("diffuseColor").Get()), (0., 0., 0.))
         self.assertEqual(surface.GetInput("useSpecularWorkflow").Get(), 1)
         self.assertEqual(tuple(surface.GetInput("specularColor").Get()), (0., 0., 0.))
         self.assertAlmostEqual(surface.GetInput("roughness").Get(), 0.95)
@@ -106,8 +105,15 @@ class SandTextureTest(unittest.TestCase):
         self.assertEqual(texture.GetInput("wrapS").Get(), "repeat")
         self.assertEqual(texture.GetInput("wrapT").Get(), "repeat")
         self.assertEqual(str(texture.GetInput("file").Get()), "@assets/sand/sand_color.png@")
-        self.assertEqual(surface.GetInput("emissiveColor").GetAttr().GetConnections()[0],
+        self.assertEqual(surface.GetInput("diffuseColor").GetAttr().GetConnections()[0],
                          "/Sand/ColorTexture.outputs:rgb")
+        # An emitted colour would be immune to shadows and slope shading.
+        self.assertFalse(surface.GetInput("emissiveColor").HasConnectedSource())
+        self.assertEqual(tuple(surface.GetInput("emissiveColor").Get()), (0., 0., 0.))
+        # Re-authoring a scene saved with the old unlit material must also stop it emitting.
+        surface.GetInput("emissiveColor").ConnectToSource(texture.ConnectableAPI(), "rgb")
+        create_sand_material(stage, "/Sand", "assets/sand/sand_color.png")
+        self.assertFalse(surface.GetInput("emissiveColor").HasConnectedSource())
         self.assertEqual(material.GetSurfaceOutput().GetAttr().GetConnections()[0],
                          "/Sand/Surface.outputs:surface")
 

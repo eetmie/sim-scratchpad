@@ -1,0 +1,15 @@
+{
+  "soil": {"repose": 35.0},
+  "terrain": {
+    "level": -0.01,
+    "tilt": [0.0, 0.03],
+    "roughness": 0.002,
+    "roughness_scale": 0.05,
+    "seed": 0,
+    "shapes": [
+      {"type": "hill", "x": 0.05, "y": -0.12, "height": 0.05, "radius": 0.08},
+      {"type": "hole", "x": -0.05, "y": 0.10, "height": 0.05, "radius": 0.08,
+       "elongation": 2.0, "heading_deg": 20, "flat": 0.4}
+    ]
+  }
+}

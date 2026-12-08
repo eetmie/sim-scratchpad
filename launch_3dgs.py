@@ -307,6 +307,10 @@ def parse_arguments(argv: list[str] | None = None):
         "--actuator-repo", type=Path, help="Isaac-hydraulic-actuator checkout (default: sibling checkout)."
     )
     parser.add_argument("--soil-backend", choices=("pbd",), default="pbd", help="Textured PBD sand solver.")
+    parser.add_argument("--sand-config", type=Path,
+                        help="Soil parameters, starting terrain shapes and random ranges that replace parts of config/sand.json.")
+    parser.add_argument("--sand-seed", type=int,
+                        help="Draw new terrain and soil parameters from the config's ranges on every reset.")
     load = parser.add_mutually_exclusive_group()
     load.add_argument("--no-soil-load", action="store_true",
                       help="Drive the digging demo with the free-motion MLPs for comparison.")
@@ -342,6 +346,8 @@ def parse_arguments(argv: list[str] | None = None):
         parser.error("Soil load options require --mode gamepad with hydraulic dynamics")
     if args.soil_stall_nm and not all(math.isfinite(x) and x > 0 for x in args.soil_stall_nm):
         parser.error("--soil-stall-nm requires three positive finite torques")
+    if (args.sand_config or args.sand_seed is not None) and not args.mode:
+        parser.error("--sand-config and --sand-seed require --mode")
     if args.depth_divisor is None:
         live_view = (args.mode and not args.ros) or (args.ros_cameras and args.ros_time == "wall")
         args.depth_divisor = (
@@ -380,7 +386,7 @@ def save_snapshot(app, viewport, path):
     logger.info("Saved viewport to %s", path)
 
 
-def create_motion(args, stage, command_source, bridge, sand=None):
+def create_motion(args, stage, command_source, bridge, sand=None, *, floating=False):
     from basin_contact import BasinContact
     from hydraulic_motion import Gamepad, HydraulicMotion, HydraulicSoilGate, MotionWorker, SceneJoints
 
@@ -395,8 +401,9 @@ def create_motion(args, stage, command_source, bridge, sand=None):
         sand.enable_load_feedback(feedback)
         logger.info("Soil load boom/arm/bucket stall torques %s N m (experimental)", stall_nm)
     motion = HydraulicMotion(joints.initial, joints.limits, dynamics=not args.nodynamics,
-                             repo=args.actuator_repo, contact=BasinContact(joints), soil_gate=soil_gate)
-    joints.apply(motion.position)
+                             repo=args.actuator_repo, contact=None if floating else BasinContact(joints), soil_gate=soil_gate)
+    if not floating:
+        joints.apply(motion.position)
     valve_source = None
     if command_source is None:
         if bridge is not None and (args.headless or args.ros_teleop):
@@ -470,6 +477,7 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
     ros_frames = None
     live = None
     worker = None
+    articulation = None
     sand = None
     sand_step_ms, sand_publish_ms = deque(maxlen=10000), deque(maxlen=10000)
     sand_step_total = sand_publish_total = 0.0
@@ -486,6 +494,9 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
             raise RuntimeError(f"Could not open {stage_path}")
         stage = context.get_stage()
         stage.SetEditTarget(stage.GetSessionLayer())
+        from floating_base import base_is_free
+
+        floating = args.mode == "gamepad" and base_is_free(stage)
         splats = [prim for prim in stage.Traverse() if prim.GetTypeName() == "ParticleField3DGaussianSplat"]
         if not splats:
             raise RuntimeError("The room's Gaussian splat payload did not load")
@@ -496,7 +507,9 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
         if args.mode:
             from scene_sand import SandController
 
-            sand = SandController(stage, gamepad=args.mode == "gamepad")
+            options = {"config": args.sand_config, "seed": args.sand_seed}
+            sand = SandController(stage, gamepad=args.mode == "gamepad",
+                                  **{name: value for name, value in options.items() if value is not None})
             logger.info("Soil backend: %s", args.soil_backend)
             cleanup.callback(sand.close)
 
@@ -516,6 +529,7 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
                 mapping=args.mapping,
                 config=args.config,
                 uncapped=args.uncapped,
+                anchor_map=floating,
             )
             cleanup.callback(depth_mapping.close)
             logger.info("D435i depth and terrain maps enabled; save directory: %s", args.depth_out.resolve())
@@ -525,8 +539,14 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
             cleanup.callback(ros_frames.close)
         if args.mode == "gamepad":
             joints, worker, command_source = create_motion(
-                args, stage, command_source, ros_frames.bridge if ros_frames else None, sand
+                args, stage, command_source, ros_frames.bridge if ros_frames else None, sand, floating=floating
             )
+            if floating:
+                from floating_base import FloatingArticulation
+
+                articulation = FloatingArticulation(joints)
+                cleanup.callback(articulation.close)
+                logger.info("Lower carriage free: gravity and PhysX contacts drive the base; terrain frame is level.")
         live = LiveSensors.for_viewer(depth_mapping, ros_frames)
         if live:
             cleanup.callback(live.close)
@@ -551,7 +571,12 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
             if worker is not None:
                 command, pose_reset = command_source() if command_source is not None else (None, False)
                 position, motion_time = worker.sample_timed(command, pose_reset)
-                joints.apply(position)
+                if articulation is None:
+                    joints.apply(position)
+                elif pose_reset:
+                    articulation.reset()
+                elif previous_motion_time is not None:
+                    articulation.advance(position, motion_time - previous_motion_time)
                 if pose_reset:
                     depth_mapping.clear()
             if ros_frames is not None and not live:
@@ -575,6 +600,8 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
             if sand is not None:
                 if pose_reset or previous_motion_time is None:
                     sand.reset()
+                    if args.sand_seed is not None:
+                        logger.info("Random sand: %s", json.dumps(sand.sampled))
                 elif motion_time > previous_motion_time:
                     started = time.perf_counter()
                     changed = sand.update(motion_time - previous_motion_time, publish=False)

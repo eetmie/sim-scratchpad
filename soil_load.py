@@ -18,6 +18,7 @@ class SoilLoad:
             raise ValueError("Expected lift, tilt and tool joints")
         self._lock = threading.Lock()
         self._sample = None
+        self.gain = np.ones(3)  # per-joint load scale, set by SandController from the sand config
 
     def reset(self):
         with self._lock:
@@ -29,7 +30,13 @@ class SoilLoad:
         if wrench.shape != (2, 3) or not np.isfinite(wrench).all() or not np.isfinite(sampled_at):
             raise ValueError("Expected a finite world force, moment and acquisition time")
         with self._lock:
-            self._sample = (sampled_at, wrench.copy()) if np.any(wrench) else None
+            if not np.any(wrench):
+                self._sample = None
+            else:
+                # The load follows bucket speed one frame late; unfiltered, a gate slowed past
+                # about 60 % alternates between stall and release on every frame.
+                previous = self._sample[1] if self._sample else wrench
+                self._sample = (sampled_at, previous + 0.3 * (wrench - previous))
 
     def torques(self, position):
         """Jᵀ times the soil wrench in lift, tilt, tool order [N·m]; no USD calls on the worker."""
@@ -45,4 +52,4 @@ class SoilLoad:
             joint = world[parent] @ frame
             axis = joint[:3, :3] @ local_axis
             torques[i] = axis @ (world_moment - np.cross(joint[:3, 3], force))
-        return torques
+        return self.gain * torques

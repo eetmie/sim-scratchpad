@@ -189,12 +189,13 @@ class DepthMapping:
         cad_reference: bool = False,
         config: Path | None = None,
         uncapped: bool = False,
+        anchor_map: bool = False,
     ):
-        from camera_calibration.usd_cameras import author, cameras, describe, sensor_camera
+        from camera_calibration.usd_cameras import ROBOT, author, cameras, describe, sensor_camera
         from scipy.spatial.transform import Rotation
 
         import omni.replicator.core as rep
-        from pxr import Sdf
+        from pxr import Sdf, UsdGeom
 
         self.stage = stage
         self.out = out
@@ -235,6 +236,10 @@ class DepthMapping:
         self.sample_count = 0
         self.capture_hz = None if uncapped else self.profile["map_hz"]
         self.base_anchor = None
+        self.map_base = None
+        if anchor_map:
+            base = stage.GetPrimAtPath(f"{ROBOT}/lower_carriage")
+            self.map_base = np.asarray(UsdGeom.XformCache().GetLocalToWorldTransform(base)).T.copy()
         self.warmed_up = False
         self.timings = deque(maxlen=512)
         self.last_completed = None
@@ -465,7 +470,9 @@ class DepthMapping:
                 self._image(name, gray[::2, ::2])
         points = np.concatenate(cloud)
         cabin = np.asarray(cache.GetLocalToWorldTransform(self.stage.GetPrimAtPath(f"{ROBOT}/upper_carriage"))).T
-        base = np.asarray(cache.GetLocalToWorldTransform(self.stage.GetPrimAtPath(f"{ROBOT}/lower_carriage"))).T
+        base = self.map_base
+        if base is None:
+            base = np.asarray(cache.GetLocalToWorldTransform(self.stage.GetPrimAtPath(f"{ROBOT}/lower_carriage"))).T
         if self.base_anchor is not None and not np.allclose(base, self.base_anchor, atol=1e-5):
             self._reset_mapper()
         self.base_anchor = base.copy()
@@ -505,7 +512,7 @@ class DepthMapping:
         captures = self.capture()
         pose_started = time.perf_counter()
         optical = {name: cap["pose"] for name, cap in captures.items()}
-        state, poses, base, stage_to_native = self.pose_bridge.sample(optical)
+        state, poses, base, stage_to_native = self.pose_bridge.sample(optical, map_base=self.map_base)
         native_to_stage = np.linalg.inv(stage_to_native)
         arrays = dict(self.capture_clock)
         arrays.update(

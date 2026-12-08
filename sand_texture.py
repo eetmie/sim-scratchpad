@@ -249,7 +249,7 @@ def bake_sand_texture(original_asset, original_to_world, retained_asset, retaine
         "removed_calibration_cards": cards,
         "card_completion": "Poisson-blended adjacent measured sand patches; no generated grain noise",
         "flat_palette_reference": "Unlit sRGB palette illustration, not a measured or rendered old sand material",
-        "limitation": "Captured lighting is baked into an emissive material; screenshot correction needs an RTX rerender and recalibration if exposure or tone mapping changes.",
+        "limitation": "The texture is lit by the scene's ceiling light through SAND_DIFFUSE_GAIN; refit that gain if the light, exposure or tone mapping changes.",
     }
     for label, path in (("original", original_asset), ("retained", retained_asset),
                         ("texture", texture_path), ("source_texture", source_texture_path),
@@ -260,12 +260,16 @@ def bake_sand_texture(original_asset, original_to_world, retained_asset, retaine
     return report
 
 
+# Linear RGB gain that keeps level sand under demo_env.usd's two ceiling lights as bright as the unlit scan bake.
+# shortcut: fitted to RTX renders of those lights on 2026-12-08; refit with tools/sand_view.py if they change.
+SAND_DIFFUSE_GAIN = (0.40, 0.45, 0.50)
+
+
 def create_sand_material(stage, material_path, texture_asset_path):
-    """Use the scan's captured radiance without lighting the baked photograph twice."""
+    """Light the scan's sand colour so slopes shade and the arm, bucket and piles cast shadows."""
     material = UsdShade.Material.Define(stage, material_path)
     surface = UsdShade.Shader.Define(stage, f"{material_path}/Surface")
     surface.CreateIdAttr("UsdPreviewSurface")
-    surface.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set((0., 0., 0.))
     surface.CreateInput("useSpecularWorkflow", Sdf.ValueTypeNames.Int).Set(1)
     surface.CreateInput("specularColor", Sdf.ValueTypeNames.Color3f).Set((0., 0., 0.))
     surface.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.95)
@@ -281,9 +285,12 @@ def create_sand_material(stage, material_path, texture_asset_path):
     texture.CreateInput("wrapS", Sdf.ValueTypeNames.Token).Set("repeat")
     texture.CreateInput("wrapT", Sdf.ValueTypeNames.Token).Set("repeat")
     texture.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(reader.ConnectableAPI(), "result")
+    texture.CreateInput("scale", Sdf.ValueTypeNames.Float4).Set((*SAND_DIFFUSE_GAIN, 1.))
     texture.CreateOutput("rgb", Sdf.ValueTypeNames.Float3)
-    # shortcut: captured lighting is fixed; validate a shaded material in RTX when dynamic relighting is needed.
-    surface.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f).ConnectToSource(texture.ConnectableAPI(), "rgb")
+    surface.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).ConnectToSource(texture.ConnectableAPI(), "rgb")
+    emissive = surface.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f)
+    emissive.ClearSources()  # scenes saved before 2026-12-08 emitted the texture unlit
+    emissive.Set((0., 0., 0.))
     surface.CreateOutput("surface", Sdf.ValueTypeNames.Token)
     material.CreateSurfaceOutput().ConnectToSource(surface.ConnectableAPI(), "surface")
     return material

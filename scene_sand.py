@@ -5,8 +5,12 @@ import math
 import numpy as np
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade, Vt
 
+from sand_random import LOAD_GAINS, SOIL_PARAMETERS, load_config, random_soil, random_terrain, terrain_surface
+from soil import HALF_WIDTH
+from world_contact import COLLISION_SCOPE, WorldColliders
+
 PIT_PATH = "/Environment/SandPit"
-MAT_PATH = "/Environment/MatCollider"
+MAT_PATH = f"{COLLISION_SCOPE}/floor"
 BUCKET_PATH = "/World/excavator_bucket/bucket"
 PIT_CENTER = np.array((0.5167369417714368, 0.056699967024014))
 PIT_SIZE = np.array((0.5344393589769836, 0.6302390215610124))
@@ -20,9 +24,9 @@ DEPTH = 0.073
 RIM_WIDTH = 0.010  # Wooden border in the scan fit.
 OVERLAP = 0.0015
 MAX_FRAME_DT = 0.25
-GAMEPAD_MAX_TICK = 1 / 30
-GAMEPAD_TICK_BUDGET = 3
-GRAIN_COLOR = (0.47, 0.29, 0.18)
+CUT_EDGE = np.array((0.0, 0.093, -0.085))  # middle of the bucket's cutting edge, from soil.PROFILE
+CUT_SPEED = 0.02  # [m/s] below this the cutting resistance fades, so a parked bucket is not pushed
+GRAIN_COLOR = (0.36, 0.24, 0.13)  # shortcut: brighter than the bed to offset shadows between spheres, fitted by eye to one render
 _yaw = math.radians(PIT_YAW_DEG)
 _rotation = np.array(((math.cos(_yaw), -math.sin(_yaw)), (math.sin(_yaw), math.cos(_yaw))))
 
@@ -125,6 +129,7 @@ def _initial_fill():
 
 def build_mat_collider(stage):
     """Match the soil's carpet support, leaving the basin open to its own bottom."""
+    UsdGeom.Scope.Define(stage, COLLISION_SCOPE).MakeInvisible()
     lo, hi = MAT_BOUNDS
     outer = np.array(((lo[0], lo[1]), (hi[0], lo[1]), (hi[0], hi[1]), (lo[0], hi[1])))
     xy = np.vstack((outer, corners()[:, :2]))
@@ -147,8 +152,8 @@ def configure_grains(stage, grains):
     material = UsdShade.Material.Define(stage, f"{PIT_PATH}/GrainMaterial")
     surface = UsdShade.Shader.Define(stage, f"{material.GetPath()}/Surface")
     surface.CreateIdAttr("UsdPreviewSurface")
-    surface.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set((0., 0., 0.))
-    surface.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f).Set(GRAIN_COLOR)
+    surface.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(GRAIN_COLOR)
+    surface.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f).Set((0., 0., 0.))  # lit like the bed
     surface.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(1.)
     surface.CreateOutput("surface", Sdf.ValueTypeNames.Token)
     material.CreateSurfaceOutput().ConnectToSource(surface.ConnectableAPI(), "surface")
@@ -184,7 +189,7 @@ def build(stage, texture_asset_path):
     return pit
 
 
-def create_soil(device=None):
+def create_soil(device=None, *, stage=None):
     """Use the existing soil solver with the measured opening and its sloping rim."""
     import warp as wp
     import soil as solver
@@ -195,9 +200,11 @@ def create_soil(device=None):
         # Pay the kernel load at startup, before the first synchronized capture.
         wp.load_module(module=solver, device=device)
     floor = float(room_floor_height(PIT_CENTER))
-    # Match the recorded compact scoop; 6 mm parcels avoid saturating the bounded pool on that cut.
+    # config/sand.json matches the recorded compact scoop; 6 mm parcels avoid saturating the bounded pool on that cut.
+    material = {name: value for name, value in load_config()["soil"].items()
+                if name in solver.SoilConfig.__dataclass_fields__}
     soil = solver.Soil(solver.SoilConfig(cell=0.006, floor=floor, ground=floor, capacity=12000,
-                                        substeps=4, iterations=4, friction=0.95, cohesion=0.8, repose=58.0),
+                                        substeps=4, iterations=4, **material),
                        device=device)
     xy = np.dstack((soil.cx, soil.cy))
     local = np.abs(local_xy(xy))
@@ -208,6 +215,8 @@ def create_soil(device=None):
     # Only the narrow wooden lip supports grains at rim height; spills fall to the carpet.
     outside = np.where(lip, rim, room_floor_height(xy))
     soil.plain = np.where(soil.block, rim - DEPTH, outside).astype(np.float32)
+    if stage is not None:
+        WorldColliders(stage).raise_ground(soil.cx, soil.cy, soil.plain)
     soil.reset(top=rim)
     return soil
 
@@ -288,7 +297,8 @@ class _BedTexture:
 class SandController:
     """Publish resting soil and moving grains into a disposable session layer."""
 
-    def __init__(self, stage, device=None, *, gamepad=False):
+    def __init__(self, stage, device=None, *, gamepad=False, config=None, seed=None):
+        """``config`` replaces config/sand.json; a ``seed`` draws new terrain and soil on every reset."""
         self.stage = stage
         self.gamepad = gamepad
         self.step_hz = 60 if gamepad else 120
@@ -296,8 +306,15 @@ class SandController:
         if not self.bucket:
             raise ValueError(f"Missing bucket: {BUCKET_PATH}")
         self.previous_transform = self.bucket.ComputeLocalToWorldTransform(Usd.TimeCode.Default())
-        self.soil = create_soil(device)
+        self.soil = create_soil(device, stage=stage)
         self.feedback = None
+        self._carry = 0.0
+        self.config = load_config(config)
+        self.parameters = dict(self.config["soil"])
+        if config is not None:
+            self.set_soil(**self.parameters)
+        self._rng = None if seed is None else np.random.default_rng(seed)
+        self.sampled = {}
         self._reset_publication()
         self._initial_height = self.soil.height.copy()
         base = np.lib.stride_tricks.sliding_window_view(np.pad(self.soil.base, 1, mode="edge"), (3, 3))
@@ -315,20 +332,58 @@ class SandController:
         self._uv = None
         self._grain_widths = None
 
-    def enable_load_feedback(self, feedback, bulk_density=1500.0):
-        """Return the shell reaction to the arm with the soil2d reference bulk density [kg/m³]."""
-        self.soil.enable_bucket_impulse(bulk_density)
+    def enable_load_feedback(self, feedback, bulk_density=None):
+        """Return the shell reaction to the arm, by default with the configured bulk density [kg/m³]."""
+        if bulk_density is not None:
+            self.parameters["bulk_density"] = bulk_density
+        self.soil.enable_bucket_impulse(self.parameters["bulk_density"])
         self.feedback = feedback
+        self.feedback.gain = np.array([self.parameters[name] for name in LOAD_GAINS])
         self.feedback.reset()
 
-    def reset(self):
-        """Restore the saved fill and reseed from the bucket's applied pose."""
-        self.soil.reset(top=self._initial_height)
+    def set_soil(self, **parameters):
+        """Change soil parameters between steps; config/sand.json lists the names."""
+        unknown = sorted(set(parameters) - set(SOIL_PARAMETERS))
+        if unknown:
+            raise ValueError(f"Unknown soil parameter {unknown}; expected some of {list(SOIL_PARAMETERS)}")
+        self.parameters.update(parameters)
+        for name, value in parameters.items():
+            if hasattr(self.soil.cfg, name):
+                setattr(self.soil.cfg, name, float(value))
+        self.soil.plan_dt = None  # recorded kernel launches capture friction and cohesion
+        if self.feedback is not None:
+            self.feedback.gain = np.array([self.parameters[name] for name in LOAD_GAINS])
+            if "bulk_density" in parameters:
+                self.soil.enable_bucket_impulse(self.parameters["bulk_density"])
+
+    def reset(self, terrain=None):
+        """Restore the fill and reseed from the bucket's applied pose.
+
+        ``terrain`` is a sand_random terrain dict. Without it, a seeded controller draws new terrain
+        and soil parameters, and an unseeded one uses the config's terrain or else the saved flat fill.
+        ``sampled`` records what was applied.
+        """
+        self.sampled = {}
+        if terrain is None and self._rng is not None:
+            ranges = self.config.get("randomize", {})
+            self.sampled["soil"] = random_soil(self._rng, ranges.get("soil", {}))
+            self.set_soil(**self.sampled["soil"])
+            terrain = random_terrain(self._rng, PIT_SIZE / 2, ranges.get("terrain", {}))
+        terrain = terrain or self.config.get("terrain")
+        top = self._initial_height
+        if terrain:
+            self.sampled["terrain"] = terrain
+            xy = np.dstack((self.soil.cx, self.soil.cy))
+            top = rim_height(xy) + terrain_surface(terrain, local_xy(xy), PIT_SIZE / 2, DEPTH, self.soil.cfg.cell)
+        self.soil.reset(top=top)
+        self._carry = 0.0
         self.previous_transform = self.bucket.ComputeLocalToWorldTransform(Usd.TimeCode.Default())
         self.layer.Clear()
         self._reset_publication()
         if self.feedback is not None:
             self.feedback.reset()
+        if terrain:
+            self.publish()  # the saved scene only holds the flat fill
 
     def close(self):
         session = self.stage.GetSessionLayer()
@@ -344,19 +399,22 @@ class SandController:
             if matrix is None else Gf.Matrix4d(*np.asarray(matrix, dtype=float).ravel())
         )
         if self.soil.resting and matrix == self.previous_transform:
+            self._carry = 0.0
             if self.feedback is not None:
                 self.feedback.reset()
             return False
+        # A fixed soil tick: the grains' push on the bucket scales with the tick length, so a tick
+        # that followed the frame rate made the same dig several times heavier in a fast viewer.
+        self._carry += min(delta_time, MAX_FRAME_DT)
+        steps = int(self._carry * self.step_hz + 1e-9)
+        if not steps:
+            return False  # the bucket's motion waits, with its start pose, for the next whole tick
+        self._carry -= steps / self.step_hz
+        delta_time = steps / self.step_hz
         previous_position = np.asarray(self.previous_transform.ExtractTranslation())
         translation = np.asarray(matrix.ExtractTranslation())
         previous_quaternion = Gf.Transform(self.previous_transform).GetRotation().GetQuat()
         quaternion = Gf.Transform(matrix).GetRotation().GetQuat()
-        # Preserve the measured bucket velocity on slow render frames. Compressing
-        # 100 ms of slew into 50 ms doubled its apparent speed to carried grains.
-        delta_time = min(delta_time, MAX_FRAME_DT)
-        steps = max(1, math.ceil(delta_time * self.step_hz))
-        if self.gamepad:
-            steps = max(min(steps, GAMEPAD_TICK_BUDGET), math.ceil(delta_time / GAMEPAD_MAX_TICK))
         version = self.soil.version
         for step in range(steps):
             t = (step + 1) / steps
@@ -364,18 +422,48 @@ class SandController:
             rotation = Gf.Slerp(t, previous_quaternion, quaternion)
             pose = np.array((*position, *rotation.GetImaginary(), rotation.GetReal()), dtype=np.float32)
             self.soil.step(pose, delta_time / steps)
+        cut = self._cutting_wrench(self.previous_transform, matrix, delta_time)
         self.previous_transform = matrix
         changed = self.soil.version != version or self.soil.active.any()
         if self.feedback is not None:
             if changed:
                 # All substeps share a fixed moment origin. Read once per active frame.
-                self.feedback.update(self.soil.bucket_impulse.numpy() / delta_time, sampled_at)
+                self.feedback.update(self.soil.bucket_impulse.numpy() / delta_time + cut, sampled_at)
                 self.soil.bucket_impulse.zero_()
             else:
                 self.feedback.reset()
         if changed and publish:
             self.publish()
         return changed
+
+    def _cutting_wrench(self, before, after, delta_time):
+        """Passive earth pressure on the buried cutting edge [N, N·m about the world origin].
+
+        The grains alone resist in proportion to bucket speed, so a slow push met almost nothing.
+        This term depends on how deep the edge is under the sand ahead of it, not on speed:
+        0.5 * density * g * Kp * depth^2 * width, with Kp = tan^2(45 deg + repose / 2).
+        """
+        gain = self.parameters.get("cut_resistance", 0.0)
+        if not gain:
+            return np.zeros((2, 3))
+        before, after = np.asarray(before), np.asarray(after)
+        edge = np.append(CUT_EDGE, 1.0)
+        velocity = ((edge @ after) - (edge @ before))[:3] / delta_time
+        speed = float(np.linalg.norm(velocity))
+        if speed < 1e-6:
+            return np.zeros((2, 3))
+        heading = velocity / speed
+        soil, half = self.soil, 0.8 * HALF_WIDTH
+        depth_squared = 0.0
+        for x in (-half, 0.0, half):
+            point = (np.array((x, *CUT_EDGE[1:], 1.0)) @ after)[:3]
+            ahead = point[:2] + 0.02 * heading[:2]  # the bed under the bucket is already in its grains
+            ix, iy = np.clip(((ahead - soil.origin) / soil.cfg.cell).astype(int), 0, soil.n - 1)
+            depth_squared += float(np.clip(soil.height[iy, ix] - point[2], 0, DEPTH)) ** 2 / 3
+        passive = math.tan(math.radians(45 + self.parameters["repose"] / 2)) ** 2
+        force = (-heading * gain * 0.5 * self.parameters["bulk_density"] * 9.81 * passive * depth_squared
+                 * 2 * HALF_WIDTH * math.tanh(speed / CUT_SPEED))
+        return np.array((force, np.cross((edge @ after)[:3], force)))
 
     def _publish_bed(self):
         soil = self.soil

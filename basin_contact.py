@@ -1,10 +1,11 @@
-"""Kinematic hard stops for the measured sand basin in paused-timeline teleop."""
+"""Kinematic hard stops for the measured sand basin and authored world colliders."""
 
 import numpy as np
 from pxr import UsdGeom
 from scipy.spatial import ConvexHull
 
 from scene_sand import DEPTH, OVERLAP, PIT_SIZE, RIM_WIDTH, local_xy, rim_height
+from world_contact import WorldColliders
 
 _INNER = PIT_SIZE / 2 + OVERLAP
 _OUTER = _INNER + RIM_WIDTH
@@ -41,6 +42,7 @@ def _hits_basin(before, after, edges, bow):
 class BasinContact:
     def __init__(self, rig):
         self.fk = rig.world_transforms
+        self.obstacles = WorldColliders(rig.stage)
         cache = UsdGeom.XformCache()
         self.links = {}
         for name in ("lift_boom", "tilt_boom", "tool_body", "bucket"):
@@ -63,7 +65,7 @@ class BasinContact:
             matrix = world[path]
             xyz = points @ matrix[:3, :3].T + matrix[:3, 3]
             xy = xyz[:, :2]
-            result[path] = np.column_stack((local_xy(xy), xyz[:, 2] - rim_height(xy)))
+            result[path] = xyz, np.column_stack((local_xy(xy), xyz[:, 2] - rim_height(xy)))
         return result
 
     def limit(self, position, target):
@@ -76,7 +78,12 @@ class BasinContact:
             # The chain including teeth is <1 m. Bound the arc away from its
             # chord by reach * (sum of joint rotations)^2 / 8, allowing for rim slope.
             bow = 1.01 * np.sum(np.abs(candidate - position)) ** 2 / 8
-            return not any(_hits_basin(start[p], end[p], edges, bow) for p, (_, edges) in self.links.items())
+            for path, (_, edges) in self.links.items():
+                world_start, basin_start = start[path]
+                world_end, basin_end = end[path]
+                if _hits_basin(basin_start, basin_end, edges, bow) or self.obstacles.hits(world_start, world_end, bow):
+                    return False
+            return True
 
         if clear(target):
             return target

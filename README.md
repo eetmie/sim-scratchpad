@@ -49,6 +49,24 @@ For headless teleop, replace `--ros-teleop` with `--headless`. To replay a recor
 
 The Warp position-based dynamics solver activates moving grains around the bucket and settles resting material back into the bed. The default uses 6 mm cells and parallel grain contact searches on CUDA. Solver contact feeds the hydraulic load gate. Its experimental boom, arm and bucket stall torques default to 12, 8 and 3 N·m. Use `--soil-stall-nm` to change them or `--no-soil-load` for free-motion comparison.
 
+The sand is a lit material, so slopes shade and the arm, bucket and piles cast shadows on it. Two ceiling lights in `demo_env.usd` light it: the wide `kattovalo_simple` fills the pit evenly and the small `kattovalo_key` gives shadows a direction. `SAND_DIFFUSE_GAIN` in `sand_texture.py` keeps level sand as bright as the scan; refit it if you change either light.
+
+`config/sand.json` holds every sand setting. `soil` sets friction, cohesion, angle of repose, settling, bulk density and a load gain per arm joint (2 feels like half that joint's stall torque). `cut_resistance` scales the speed-independent push on the buried cutting edge (passive earth pressure, growing with depth squared). The default 35° angle of repose was measured from depth recordings of dry sand. The soil advances at a fixed rate (60 Hz with the hydraulic model, otherwise 120 Hz), so the sand load does not depend on the frame rate. `terrain` describes the starting surface Hills and holes are straight-sided cones that slide to the angle of repose. as a level, a tilt, roughness and a list of hills and holes; `sand_random.py` documents the fields. `randomize` gives a `[low, high]` range for each. Pass `--sand-config FILE` with only the parts you change, as in `config/sand_shapes_example.json`. Add `--sand-seed N` to draw new terrain and soil parameters from the ranges on every reset; each draw is logged in the same format, so an episode can be repeated from its log line.
+
+```bash
+bash ros2/run_latest.sh --mode gamepad --ros-teleop --ros-cameras --sand-config config/sand_shapes_example.json
+bash ros2/run_latest.sh --mode gamepad --ros-teleop --ros-cameras --sand-seed 7
+uv run --no-sync python tools/sand_view.py --seed 7 --dig --out logs/sand_view
+uv run --no-sync python tools/auto_dig.py --seed 7 --video logs/auto_dig/seed7.mp4
+uv run --no-sync python tools/auto_dig.py --trials 200 --out logs/auto_dig/trials.jsonl
+```
+
+`sand_view.py` renders the sand headless, optionally after one scripted scoop, and writes viewport and IR images plus the height grid. Use it to check a terrain or a look without ROS or a gamepad. `auto_dig.py` drives one scoop through the valves along the teeth path of a real teleoperated dig (about 6 cm below the local sand surface, then curl, lift, swing and dump, one joint at a time) and reports depth below the sand surface, sand carried, time and any phase the sand stalled; `--trials` repeats it over seeds without starting Isaac Sim.
+
+The hidden USD scope `/Environment/collisions` contains the truck, robot platform, slide and floor. Toggle the scope’s visibility in Isaac to edit the shapes against the scan. The demo reads their world transforms at startup. The booms, tool body and bucket stop at their surfaces during teleop. Spilled sand settles on the upper surface at each 6 mm grid cell, including the slope of the slide. The truck proxy is a solid box.
+
+The saved scene enables `/World/excavator_bucket/lower_carriage/FixedJoint` for fixed-base teleop. To try a floating base, disable that joint in the scene and relaunch. In floating-base mode the hydraulic model supplies joint-drive targets and PhysX lets the tracks tip under gravity when the bucket presses against the pit. RViz follows the moving links, and FastDEM accumulates terrain in a gravity-level frame anchored at startup.
+
 The room was scanned with an iPhone 15 and Spirula Studio. The excavator USD and URDF derive from Isaac-hydraulic-actuator. [Robot asset source](https://github.com/eetmie/Isaac-hydraulic-actuator/tree/4775a97) · [Apache 2.0 license](assets/excavator_bucket.LICENSE)
 
 ## Real robot and Isaac Sim

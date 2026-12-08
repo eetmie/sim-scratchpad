@@ -14,7 +14,7 @@ from soil_load import SoilLoad
 
 def test_carried_weight_and_moment_across_substeps_and_release(monkeypatch):
     soil = Soil(SoilConfig(size=0.2, capacity=1, substeps=4, iterations=2), device="cpu")
-    monkeypatch.setattr(scene_sand, "create_soil", lambda device: soil)
+    monkeypatch.setattr(scene_sand, "create_soil", lambda device, *, stage: soil)
     stage = Usd.Stage.CreateInMemory()
     UsdGeom.Xform.Define(stage, scene_sand.BUCKET_PATH).AddTranslateOp().Set((0, 0, 0.3))
     controller = scene_sand.SandController(stage, device="cpu", gamepad=True)
@@ -80,3 +80,25 @@ def test_world_wrench_matches_virtual_work_at_a_slewed_pose_and_expires():
     feedback.update(wrench, time.monotonic())
     feedback.reset()
     np.testing.assert_array_equal(feedback.torques(q), 0)
+
+
+def test_load_gain_scales_each_joint_and_filter_damps_a_frame_to_frame_alternation():
+    stage = Usd.Stage.Open(str(Path(__file__).resolve().parents[1] / "demo_env.usd"), load=Usd.Stage.LoadNone)
+    stage.Load("/World/excavator_bucket")
+    rig = SceneJoints(stage)
+    load = SoilLoad(rig, clock=lambda: 0.0)
+    wrench = np.array([[3.0, 1.0, -8.0], [0.5, -2.0, 0.3]])
+    load.update(wrench, 0.0)  # the first sample passes unfiltered
+    reference = load.torques(rig.initial)
+    load.gain = np.array([2.0, 1.0, 0.5])
+    np.testing.assert_allclose(load.torques(rig.initial), reference * [2.0, 1.0, 0.5])
+    load.gain = np.ones(3)
+    swings = []
+    for scale in (0.2, 1.0, 0.2, 1.0, 0.2, 1.0):
+        load.update(scale * wrench, 0.0)
+        swings.append(load.torques(rig.initial)[0] / reference[0])
+    # A raw sample would swing by 0.8 of the reference; the filter settles near the mean.
+    assert np.ptp(swings[-2:]) < 0.3
+    assert 0.4 < np.mean(swings[-2:]) < 0.8
+    load.update(np.zeros((2, 3)), 0.0)
+    np.testing.assert_array_equal(load.torques(rig.initial), np.zeros(3))

@@ -209,7 +209,7 @@ class UsdRobotPose:
         if self.tip.shape != (3,) or not np.isfinite(self.tip).all():
             raise ValueError("Tool tip must contain three finite coordinates in metres")
 
-    def sample(self, camera_poses):
+    def sample(self, camera_poses, *, map_base=None):
         from scipy.spatial.transform import Rotation
 
         from pxr import UsdGeom
@@ -221,6 +221,10 @@ class UsdRobotPose:
             for name in ("lower_carriage", "upper_carriage", "lift_boom", "tilt_boom", "tool_body")
         }
         base = world.pop("lower_carriage")
+        # A floating robot can translate as it rocks on its tracks. Register all
+        # exposures in one level grid while retaining the actual link and camera poses.
+        if map_base is not None:
+            base = map_base
         base_quaternion = Rotation.from_matrix(base[:3, :3]).as_quat(scalar_first=True)
         yaw = 2 * np.arctan2(base_quaternion[3], base_quaternion[0])
         c, s = np.cos(yaw), np.sin(yaw)

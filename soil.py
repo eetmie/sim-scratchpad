@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import warp as wp
+from scipy.ndimage import median_filter
 
 # Bucket body coordinates, traced from excavator_bucket.usd.
 PROFILE = np.array(
@@ -899,7 +900,12 @@ class Soil:
         return plan, timed_launches, commands
 
     def render_height(self, height=None, *, window=None):
-        """Apply the render-only binomial filter, optionally returning just a grid window."""
+        """Apply the render-only median filter, optionally returning just a grid window.
+
+        Each settled parcel raises one cell by about a cell width. The median removes that grain-scale
+        noise, which would otherwise shade as dark speckle. Unlike a blur it keeps the creases where
+        flat faces of real dry sand meet.
+        """
         height = self.height if height is None else np.asarray(height, dtype=np.float32)
         footprint = self.footprint
         if window is not None:
@@ -915,13 +921,8 @@ class Soil:
             height, footprint = height[halo], footprint[halo]
         height = height.copy()
         inside = height[footprint]
-        height[footprint] = self.cfg.ground  # keep container walls out of the blur
-        for axis in (0, 1):
-            padded = np.pad(height, ((1, 1), (0, 0)) if axis == 0 else ((0, 0), (1, 1)), mode="edge")
-            if axis == 0:
-                height = 0.25 * padded[:-2] + 0.5 * padded[1:-1] + 0.25 * padded[2:]
-            else:
-                height = 0.25 * padded[:, :-2] + 0.5 * padded[:, 1:-1] + 0.25 * padded[:, 2:]
+        height[footprint] = self.cfg.ground  # keep container walls out of the filter
+        height = median_filter(height, 3, mode="nearest")
         height[footprint] = inside
         if window is not None:
             height = height[y_start - y0:y_stop - y0, x_start - x0:x_stop - x0]

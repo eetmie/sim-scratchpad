@@ -2,7 +2,9 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -11,6 +13,7 @@ from pxr import Usd, UsdGeom, UsdPhysics, UsdShade
 from scene_sand import (
     BUCKET_PATH,
     DEPTH,
+    CUT_EDGE,
     MAX_FRAME_DT,
     MAT_PATH,
     MAT_THICKNESS,
@@ -293,6 +296,46 @@ def test_spilled_sand_falls_to_the_scanned_floor_and_conserves_volume():
     assert soil.volume() == pytest.approx(initial, abs=1e-8)
 
 
+def test_authored_world_colliders_support_spilled_sand_and_survive_reset():
+    stage = Usd.Stage.Open(str(ROOT / "demo_env.usd"), load=Usd.Stage.LoadNone)
+    stage.Load("/World/excavator_bucket")
+    controller = SandController(stage, device=os.environ.get("SOIL_TEST_DEVICE", "cpu"))
+    try:
+        soil = controller.soil
+        poses = []
+        cache = UsdGeom.XformCache()
+        for name in ("truck", "robot_base", "slide"):
+            prim = stage.GetPrimAtPath(f"/Environment/collisions/{name}")
+            assert UsdGeom.Imageable(prim).ComputeVisibility() == UsdGeom.Tokens.invisible
+            assert UsdPhysics.CollisionAPI(prim).GetCollisionEnabledAttr().Get()
+            matrix = np.asarray(cache.GetLocalToWorldTransform(prim))
+            normal = np.cross(matrix[0, :3], matrix[1, :3])
+            for offset in (-0.25, 0.25):
+                top = np.array([0, offset, 0.5, 1]) @ matrix
+                col, row = np.floor((top[:2] - soil.origin) / soil.cfg.cell).astype(int)
+                delta_xy = [soil.cx[row, col] - top[0], soil.cy[row, col] - top[1]]
+                expected = top[2] - normal[:2] @ delta_xy / normal[2]
+                assert soil.base[row, col] == pytest.approx(expected, abs=1e-7)
+                poses.append((soil.cx[row, col], soil.cy[row, col], expected))
+        count = len(poses)
+        soil.active[:count], soil.radii[:count], soil.volumes[:count] = 1, 0.002, 1e-7
+        soil.positions[:count] = np.asarray(poses) + [0, 0, 0.025]
+        soil._upload_particles()
+        initial = soil.volume()
+        for _ in range(90):
+            soil.step([0, 0, 1, 0, 0, 0, 1], 1 / 120)
+        assert not soil.active[:count].any()
+        for x, y, _ in poses:
+            near = (soil.cx - x)**2 + (soil.cy - y)**2 < 0.04**2
+            assert (soil.height[near] > soil.base[near]).any()
+        assert soil.volume() == pytest.approx(initial, abs=1e-8)
+        base = soil.base.copy()
+        controller.reset()
+        np.testing.assert_array_equal(soil.base, base)
+    finally:
+        controller.close()
+
+
 def test_floor_pile_stays_on_floor_without_a_sheet_connecting_it_to_the_rim():
     from scene_sand import _rotation
 
@@ -481,7 +524,7 @@ def test_changing_hole_spill_and_rim_bridge_match_a_fresh_publication():
 @pytest.mark.parametrize("explicit_matrix", (False, True))
 @pytest.mark.parametrize("gamepad,short_steps,stall_steps,limit", (
     (False, 4, 30, MAX_FRAME_DT),
-    (True, 2, 8, MAX_FRAME_DT),
+    (True, 2, 15, MAX_FRAME_DT),
 ))
 def test_bucket_frame_motion_is_spread_across_physics_substeps(explicit_matrix, gamepad, short_steps, stall_steps, limit):
     stage, bucket = scene()
@@ -502,7 +545,7 @@ def test_bucket_frame_motion_is_spread_across_physics_substeps(explicit_matrix, 
         assert sum(dt for _, dt in sampled) == pytest.approx(1 / 30)
         sampled.clear()
         controller.update(0.1, matrix=matrix)
-        assert len(sampled) == (3 if gamepad else 12)
+        assert len(sampled) == (6 if gamepad else 12)
         assert sum(dt for _, dt in sampled) == pytest.approx(0.1)
         sampled.clear()
         controller.update(10, matrix=matrix)
@@ -594,3 +637,120 @@ def test_paused_replay_publishes_sand_before_capture_and_refills_on_wrap(
         ("step", 0.6, 0.125, False), ("publish", 0.6), ("capture", 0.6, 0, 250_000_000),
         ("clear map",), ("refill", 0.4), ("capture", 0.4, 1, 0), ("close sand",),
     ]
+
+
+def test_saved_sand_is_lit_so_slopes_and_the_arm_shade_it():
+    stage = Usd.Stage.Open(str(ROOT / "demo_env.usd"), load=Usd.Stage.LoadNone)
+    for path in (f"{PIT_PATH}/Sand", f"{PIT_PATH}/MovingGrains"):
+        material, _ = UsdShade.MaterialBindingAPI(stage.GetPrimAtPath(path)).ComputeBoundMaterial()
+        shader, _, _ = material.ComputeSurfaceSource()
+        emissive = shader.GetInput("emissiveColor")
+        assert not emissive.HasConnectedSource() and tuple(emissive.Get()) == (0, 0, 0)
+        diffuse = shader.GetInput("diffuseColor")
+        assert diffuse.HasConnectedSource() or max(diffuse.Get()) > 0
+
+
+def test_terrain_shapes_land_where_asked_and_the_start_neither_spills_nor_drifts(tmp_path):
+    stage, _ = scene()
+    config = tmp_path / "sand.json"
+    config.write_text(json.dumps({"terrain": {"level": -0.01, "shapes": [
+        {"type": "hill", "x": 0.05, "y": -0.12, "height": 0.04, "radius": 0.06},
+        {"type": "hole", "x": -0.05, "y": 0.10, "height": 0.04, "radius": 0.09, "flat": 0.3},
+        {"type": "hill", "x": 0.26, "y": 0.0, "height": 0.05, "radius": 0.05},  # against the far wall
+    ]}}))
+    controller = SandController(stage, device="cpu", config=config)
+    try:
+        controller.reset()
+        soil = controller.soil
+        xy = np.dstack((soil.cx, soil.cy))
+        local, surface = local_xy(xy), soil.height - rim_height(xy)
+
+        def at(x, y):
+            return surface.ravel()[np.argmin(np.hypot(local[..., 0] - x, local[..., 1] - y))]
+
+        assert at(0.05, -0.12) == pytest.approx(0.03, abs=0.004)
+        assert at(-0.05, 0.10) == pytest.approx(-0.05, abs=0.004)
+        assert at(-0.20, -0.25) == pytest.approx(-0.01, abs=0.002)
+        # Nothing starts on the rim or the carpet, and the published bed is the shaped one.
+        assert np.array_equal(soil.height[~soil.block], soil.base[~soil.block])
+        assert surface[soil.block].min() >= -DEPTH + 0.005 - 1e-6
+        published = np.asarray(UsdGeom.Mesh.Get(stage, f"{PIT_PATH}/Sand").GetPointsAttr().Get())
+        assert np.ptp(published[:, 2] - rim_height(published[:, :2])) > 0.06
+        before = soil.height.copy()
+        clear = np.eye(4)
+        clear[3, :3] = (*PIT_CENTER, 0.5)  # a bucket well above the sand, so only the bed could move
+        controller.update(0.1, clear, publish=False)
+        np.testing.assert_allclose(soil.height, before, atol=1e-6)
+    finally:
+        controller.close()
+
+
+def test_seeded_resets_redraw_terrain_and_soil_reproducibly():
+    def episodes(seed):
+        stage, _ = scene()
+        controller = SandController(stage, device="cpu", seed=seed)
+        feedback = SimpleNamespace(reset=lambda: None, clock=lambda: 0.0)
+        controller.enable_load_feedback(feedback)
+        result = []
+        for _ in range(2):
+            controller.reset()
+            sampled = controller.sampled
+            for name, value in sampled["soil"].items():
+                low, high = controller.config["randomize"]["soil"][name]
+                assert low <= value <= high
+            assert controller.soil.cfg.repose == sampled["soil"]["repose"]
+            assert controller.soil.bulk_density == sampled["soil"]["bulk_density"]
+            np.testing.assert_array_equal(
+                feedback.gain, [sampled["soil"][name] for name in ("load_boom", "load_arm", "load_bucket")])
+            result.append((json.dumps(sampled, sort_keys=True), controller.soil.height.copy()))
+        controller.close()
+        return result
+
+    first, again, other = episodes(7), episodes(7), episodes(8)
+    assert first[0][0] != first[1][0] and not np.array_equal(first[0][1], first[1][1])
+    for (spec_a, height_a), (spec_b, height_b) in zip(first, again):
+        assert spec_a == spec_b
+        np.testing.assert_array_equal(height_a, height_b)
+    assert first[0][0] != other[0][0]
+
+
+def test_sand_settings_reject_misspelled_names(tmp_path):
+    from sand_random import load_config
+
+    stage, _ = scene()
+    controller = SandController(stage, device="cpu")
+    with pytest.raises(ValueError, match="frction"):
+        controller.set_soil(frction=0.5)
+    controller.close()
+    for text in ('{"soil": {"repos": 30}}', '{"terrain": {"shapes": [{"type": "hill", "hight": 0.1}]}}',
+                 '{"randomize": {"terrain": {"hils": [0, 1]}}}', '{"terain": {}}'):
+        path = tmp_path / "bad.json"
+        path.write_text(text)
+        with pytest.raises(ValueError, match="Unknown"):
+            load_config(path)
+
+
+def test_cutting_resistance_follows_depth_not_speed():
+    stage, _ = scene()
+    controller = SandController(stage, device="cpu")
+    try:
+        soil = controller.soil  # flat here, so any cell near the centre gives the surface height
+        ix, iy = ((PIT_CENTER - soil.origin) / soil.cfg.cell).astype(int)
+        surface = float(soil.height[iy, ix])
+
+        def force(edge_depth, travel):
+            after = np.eye(4)
+            after[3, :3] = (*PIT_CENTER, surface - edge_depth)
+            after[3, :3] -= CUT_EDGE
+            before = after.copy()
+            before[3, 0] += travel  # the bucket was further out and is pulled towards the machine
+            return controller._cutting_wrench(before, after, 0.03)[0]
+
+        shallow, deep, fast = force(0.02, 0.003), force(0.04, 0.003), force(0.04, 0.006)
+        assert not force(-0.01, 0.003).any()  # edge above the sand
+        assert deep[0] > 0 and abs(deep[1]) < 1e-9  # pushes back against the pull
+        assert deep[0] == pytest.approx(4 * shallow[0], rel=0.05)
+        assert fast[0] == pytest.approx(deep[0], rel=0.02)
+        assert not force(0.04, 0.0).any()  # a parked bucket is not pushed
+    finally:
+        controller.close()

@@ -221,7 +221,7 @@ Float heights use NaN for unknown cells. Rows decrease X, columns decrease Y. Ge
 comes from the dataset and is published in metadata. Ground is zero height; previews use
 ground=128, -120 mm=16, +120 mm=240, unknown=0 (or the configured colour limit).
 `excavator_front_map` is level at the ground reference with cabin yaw;
-`excavator_surround_map` is level with base yaw. Their TF places maps into stage `world`.
+`excavator_surround_map` is level with base yaw. Floating-base teleop anchors the grid to the initial base position and heading, so tipping or slipping does not clear its history. Each depth exposure uses the current camera pose. TF places both maps into stage `world`.
 These differ from the older `upper_carriage`-relative height convention.
 
 Sensor/map publishers use reliable, keep-last depth 1. Metadata and events are
