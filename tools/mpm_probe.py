@@ -48,16 +48,76 @@ def bucket_plates(PLATE):
     return plates
 
 
+def keep_in_kernel():
+    """Warp kernel that moves sand which was inside the bucket and slipped through its steel back to the inner face.
+
+    The steel is thinner than a grid cell, so the solver's own push-out sends a grain that got past the middle of a
+    plate out the far side. Remembering which side each grain was on is the usual cure.
+    """
+    import warp as wp
+
+    from soil import HALF_WIDTH, PROFILE
+
+    corners = len(PROFILE)
+    half_width = float(HALF_WIDTH)
+
+    @wp.func
+    def in_profile(profile: wp.array[wp.vec2], p: wp.vec2):
+        hit = int(0)
+        for k in range(corners):
+            a = wp.vec2(profile[k])
+            b = wp.vec2(profile[(k + 1) % corners])
+            if (a[1] > p[1]) != (b[1] > p[1]) and p[0] < a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]):
+                hit = 1 - hit
+        return hit
+
+    @wp.kernel
+    def keep_in(profile: wp.array[wp.vec2], centre: wp.vec2, pose: wp.transform, twist: wp.spatial_vector,
+                q: wp.array[wp.vec3], qd: wp.array[wp.vec3], inside: wp.array[int]):
+        i = wp.tid()
+        local = wp.transform_point(wp.transform_inverse(pose), q[i])
+        p = wp.vec2(local[1], local[2])
+        now = int(0)
+        if wp.abs(local[0]) <= half_width:
+            now = in_profile(profile, p)
+        if inside[i] == 1 and now == 0:
+            first = wp.vec2(profile[0])
+            last = wp.vec2(profile[corners - 1])
+            mouth = wp.vec2(-(last[1] - first[1]), last[0] - first[0])
+            # over the open mouth is a fair way out; anything else went through steel
+            if wp.dot(p - first, mouth) * wp.dot(centre - first, mouth) > 0.0:
+                x = wp.clamp(local[0], -half_width + 0.001, half_width - 0.001)
+                if in_profile(profile, p) == 0:
+                    best = float(1.0e9)
+                    foot = p
+                    for k in range(corners - 1):
+                        start = wp.vec2(profile[k])
+                        along = profile[k + 1] - start
+                        point = start + wp.clamp(wp.dot(p - start, along) / wp.dot(along, along), 0.0, 1.0) * along
+                        if wp.length(p - point) < best:
+                            best = wp.length(p - point)
+                            foot = point
+                    p = foot + 0.001 * wp.normalize(centre - foot)
+                q[i] = wp.transform_point(pose, wp.vec3(x, p[0], p[1]))
+                arm = q[i] - wp.transform_get_translation(pose)
+                qd[i] = wp.spatial_top(twist) + wp.cross(wp.spatial_bottom(twist), arm)  # ride with the steel
+                now = 1
+        inside[i] = now
+
+    return keep_in, wp.array(PROFILE, dtype=wp.vec2), wp.vec2(*map(float, PROFILE.mean(0)))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("dig", type=Path)
     parser.add_argument("--voxel", type=float, default=0.01)
-    parser.add_argument("--per-voxel", type=int, default=2, help="Particles per voxel edge.")
+    parser.add_argument("--per-voxel", type=float, default=2, help="Particles per voxel edge.")
     parser.add_argument("--substeps", type=int, default=4, help="MPM steps per 30 ms frame.")
     parser.add_argument("--friction", type=float, default=math.tan(math.radians(35)))
     parser.add_argument("--density", type=float, default=1500.0)
     parser.add_argument("--iterations", type=int, default=50)
     parser.add_argument("--plate", type=float, default=0.004, help="Bucket plate half thickness [m].")
+    parser.add_argument("--keep-in", action="store_true", help="Put sand that slips through the bucket steel back inside.")
     parser.add_argument("--speed", type=float, default=1.0, help="Replay the path this many times faster.")
     parser.add_argument("--frames", type=int, help="Stop after this many recorded frames.")
     parser.add_argument("--save-frames", action="store_true", help="Keep particle positions for a video.")
@@ -142,11 +202,17 @@ def main():
     print(f"{count} particles, voxel {args.voxel * 1000:.0f} mm, dt {dt * 1000:.1f} ms", flush=True)
 
     wrench, step_ms, carried, frames = [], [], [], []
+    was_inside = wp.zeros(count, dtype=int)
+    kernel, profile, centre = keep_in_kernel()
     for index in range(len(ticks)):
         place(index)
         started = time.perf_counter()
         solver.step(state, other, None, None, dt)
         solver.project_outside(other, other, dt)
+        if args.keep_in:
+            wp.launch(kernel, dim=count, inputs=[profile, centre, wp.transform(*position[index], *rotation[index].as_quat()),
+                                                 wp.spatial_vector(*linear[index], *angular[index]),
+                                                 other.particle_q, other.particle_qd, was_inside])
         wp.synchronize()
         step_ms.append((time.perf_counter() - started) * 1000)
         other.body_q.assign(state.body_q)
