@@ -1,0 +1,174 @@
+"""Feasibility probe: replay a recorded bucket path through Newton's implicit MPM sand.
+
+This is an experiment, not part of the demo. It answers three questions before any integration:
+how fast the pit runs, what force the sand puts on the bucket, and what the dug surface looks like.
+
+    uv run --no-sync python tools/mpm_probe.py DIG.npz --voxel 0.01 --out logs/mpm_probe
+
+DIG.npz holds ``pose`` (N x 4 x 4 bucket world matrices, 30 ms apart) and ``q`` (joint angles).
+"""
+
+import argparse
+import json
+import math
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+from scipy.spatial.transform import Rotation, Slerp
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+FRAME = 0.03
+PLATE = 0.004  # bucket plate half thickness [m]
+
+
+def bucket_plates():
+    """Box per profile segment plus two side plates, in the bucket frame: (centre, quaternion xyzw, half extents)."""
+    from soil import HALF_WIDTH, PROFILE
+
+    plates = []
+    for start, end in zip(PROFILE[:-1], PROFILE[1:]):
+        along = end - start
+        length = float(np.linalg.norm(along))
+        angle = math.atan2(along[1], along[0])
+        normal = np.array((-math.sin(angle), math.cos(angle)))
+        outward = -normal if normal @ (PROFILE.mean(0) - start) > 0 else normal
+        centre = (start + end) / 2 + PLATE * outward  # the inner face stays on the traced profile
+        plates.append(((0.0, *centre), Rotation.from_euler("x", angle).as_quat(),
+                       (HALF_WIDTH + 2 * PLATE, length / 2 + PLATE, PLATE)))
+    low, high = PROFILE.min(0), PROFILE.max(0)
+    for side in (-1, 1):
+        # shortcut: a rectangle, so it also closes the corner above the mouth; use the traced polygon for real work.
+        plates.append(((side * (HALF_WIDTH + PLATE), *(low + high) / 2), (0, 0, 0, 1), (PLATE, *(high - low) / 2)))
+    return plates
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("dig", type=Path)
+    parser.add_argument("--voxel", type=float, default=0.01)
+    parser.add_argument("--per-voxel", type=int, default=2, help="Particles per voxel edge.")
+    parser.add_argument("--substeps", type=int, default=4, help="MPM steps per 30 ms frame.")
+    parser.add_argument("--friction", type=float, default=math.tan(math.radians(35)))
+    parser.add_argument("--density", type=float, default=1500.0)
+    parser.add_argument("--iterations", type=int, default=50)
+    parser.add_argument("--speed", type=float, default=1.0, help="Replay the path this many times faster.")
+    parser.add_argument("--frames", type=int, help="Stop after this many recorded frames.")
+    parser.add_argument("--out", type=Path, default=ROOT / "logs/mpm_probe")
+    args = parser.parse_args()
+
+    import newton
+    import warp as wp
+    from newton.solvers import SolverImplicitMPM
+
+    from scene_sand import DEPTH, PIT_CENTER, PIT_SIZE, rim_height
+
+    recording = np.load(args.dig)
+    poses = recording["pose"][: args.frames]
+    rim = float(rim_height(PIT_CENTER))
+    floor = rim - DEPTH
+    half = PIT_SIZE / 2
+
+    builder = newton.ModelBuilder(up_axis=newton.Axis.Z, gravity=(0.0, 0.0, -9.81))
+    SolverImplicitMPM.register_custom_attributes(builder)
+    spacing = args.voxel / args.per_voxel
+    counts = np.floor(np.array((*PIT_SIZE, DEPTH)) / spacing).astype(int)
+    lower = np.array((*(PIT_CENTER - counts[:2] * spacing / 2), floor)) + spacing / 2
+    builder.add_particle_grid(
+        pos=wp.vec3(*lower), rot=wp.quat_identity(), vel=wp.vec3(0.0),
+        dim_x=int(counts[0]), dim_y=int(counts[1]), dim_z=int(counts[2]),
+        cell_x=spacing, cell_y=spacing, cell_z=spacing,
+        mass=args.density * spacing**3, jitter=0.5 * spacing, radius_mean=spacing / 2)
+    wood = newton.ModelBuilder.ShapeConfig(density=0.0, mu=0.6)
+    wall = 0.02
+    builder.add_shape_box(body=-1, cfg=wood, xform=wp.transform((*PIT_CENTER, floor - wall), wp.quat_identity()),
+                          hx=half[0] + 2 * wall, hy=half[1] + 2 * wall, hz=wall)
+    for axis in (0, 1):
+        for side in (-1, 1):
+            centre = np.array((*PIT_CENTER, floor + 0.06))
+            centre[axis] += side * (half[axis] + wall)
+            extent = [half[0] + 2 * wall, half[1] + 2 * wall, 0.06 + wall]
+            extent[axis] = wall
+            builder.add_shape_box(body=-1, cfg=wood, xform=wp.transform(tuple(centre), wp.quat_identity()),
+                                  hx=extent[0], hy=extent[1], hz=extent[2])
+    bucket = builder.add_body(is_kinematic=True, label="bucket")
+    steel = newton.ModelBuilder.ShapeConfig(density=0.0, mu=0.4)
+    for centre, quaternion, extent in bucket_plates():
+        builder.add_shape_box(bucket, cfg=steel, xform=wp.transform(tuple(float(v) for v in centre), wp.quat(*map(float, quaternion))),
+                              hx=float(extent[0]), hy=float(extent[1]), hz=float(extent[2]))
+    model = builder.finalize()
+    model.mpm.friction.fill_(args.friction)
+
+    config = SolverImplicitMPM.Config()
+    config.voxel_size = args.voxel
+    config.max_iterations = args.iterations
+    solver = SolverImplicitMPM(model, config)
+    state, other = model.state(), model.state()
+
+    # Bucket pose and twist for every substep, from the 30 ms recording.
+    times = np.arange(len(poses)) * FRAME / args.speed
+    dt = FRAME / args.speed / args.substeps
+    ticks = np.arange(1, (len(poses) - 1) * args.substeps + 1) * dt
+    slerp = Slerp(times, Rotation.from_matrix(poses[:, :3, :3]))
+    position = np.column_stack([np.interp(ticks, times, poses[:, i, 3]) for i in range(3)])
+    rotation = slerp(ticks)
+    previous_position = np.vstack((poses[0, :3, 3], position[:-1]))
+    previous_rotation = Rotation.concatenate([slerp(0.0), rotation[:-1]])
+    linear = (position - previous_position) / dt
+    angular = (rotation * previous_rotation.inv()).as_rotvec() / dt
+
+    def place(index):
+        body_q, body_qd = state.body_q.numpy(), state.body_qd.numpy()
+        body_q[bucket] = (*position[index], *rotation[index].as_quat())
+        body_qd[bucket] = (*linear[index], *angular[index])
+        state.body_q.assign(body_q)
+        state.body_qd.assign(body_qd)
+
+    place(0)
+    solver.reset(state) if hasattr(solver, "reset") else None
+    bucket_collider = int(np.flatnonzero(solver.collider_body_index.numpy() == bucket)[0])
+    count = model.particle_count
+    print(f"{count} particles, voxel {args.voxel * 1000:.0f} mm, dt {dt * 1000:.1f} ms", flush=True)
+
+    wrench, step_ms, carried = [], [], []
+    for index in range(len(ticks)):
+        place(index)
+        started = time.perf_counter()
+        solver.step(state, other, None, None, dt)
+        solver.project_outside(other, other, dt)
+        wp.synchronize()
+        step_ms.append((time.perf_counter() - started) * 1000)
+        other.body_q.assign(state.body_q)
+        other.body_qd.assign(state.body_qd)
+        state, other = other, state
+        if index % args.substeps == args.substeps - 1:
+            impulses, points, colliders = (a.numpy() for a in solver.collect_collider_impulses(state))
+            on_bucket = colliders == bucket_collider
+            force = impulses[on_bucket] / dt  # the sand's push on the bucket
+            wrench.append((force.sum(0), np.cross(points[on_bucket], force).sum(0)))
+            height = state.particle_q.numpy()[:, 2]
+            carried.append(float((height > rim + 0.05).sum() * spacing**3 * 1e6))
+    particles = state.particle_q.numpy()
+    wrench = np.array(wrench)
+    step_ms = np.array(step_ms[5:])
+    args.out.mkdir(parents=True, exist_ok=True)
+    np.savez(args.out / "mpm.npz", wrench=wrench, carried_ml=np.array(carried), particles=particles,
+             step_ms=step_ms, rim=rim, floor=floor)
+    simulated = len(ticks) * dt
+    report = {
+        "particles": count, "voxel_m": args.voxel, "dt_s": dt, "simulated_s": simulated,
+        "step_ms_median": float(np.median(step_ms)), "step_ms_p95": float(np.percentile(step_ms, 95)),
+        "realtime_factor": simulated / (step_ms.sum() / 1000),
+        "peak_force_n": float(np.linalg.norm(wrench[:, 0], axis=1).max()),
+        "peak_carried_ml": max(carried), "finite": bool(np.isfinite(particles).all()),
+        "below_floor": int((particles[:, 2] < floor - args.voxel).sum()),
+    }
+    (args.out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(json.dumps(report))
+
+
+if __name__ == "__main__":
+    main()
