@@ -44,15 +44,10 @@ def skin_frame(sand, points, spacing, column=0.012):
     bed[inside] = iz[inside] < top[iy[inside], ix[inside]]
     height = np.full(shape, floor + 0.005, np.float32)  # an emptied column shows the pit floor
     np.maximum.at(height, (iy[bed], ix[bed]), points[bed, 2] + spacing / 2)
-    filled = np.zeros(shape, bool)
-    filled[iy[inside], ix[inside]] = True
     window = np.s_[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
     coordinates = np.array(((soil.cy[window] - y0) / column, (soil.cx[window] - x0) / column))
     surface = map_coordinates(height, coordinates, order=1, mode="nearest")
-    # Columns no particle ever reaches (the rim and beyond) keep the surface they had.
-    reached = map_coordinates(filled.astype(np.float32), coordinates, order=0, mode="nearest") > 0
-    soil.height[window] = np.where(pit[window] & reached, np.maximum(surface, soil.base[window] + 0.005),
-                                   soil.height[window])
+    soil.height[window] = np.where(pit[window], np.maximum(surface, soil.base[window] + 0.005), soil.height[window])
     soil.version += 1
     loose = np.flatnonzero(~bed & (points[:, 2] > floor))
     if len(loose) > len(soil.active):  # the grain pool is bounded; draw an even sample
