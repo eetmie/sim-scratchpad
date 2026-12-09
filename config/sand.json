@@ -9,7 +9,8 @@
     "load_boom": 1.0,
     "load_arm": 1.0,
     "load_bucket": 1.0,
-    "cut_resistance": 2.0
+    "cut_resistance": 2.0,
+    "min_soil_speed": 0.5
   },
   "terrain": null,
   "randomize": {
@@ -21,7 +22,8 @@
       "load_boom": [0.4, 2.0],
       "load_arm": [0.4, 2.0],
       "load_bucket": [0.4, 2.0],
-      "cut_resistance": [1.0, 3.0]
+      "cut_resistance": [1.0, 3.0],
+      "min_soil_speed": [0.4, 0.7]
     },
     "terrain": {
       "level": [-0.02, 0.0],

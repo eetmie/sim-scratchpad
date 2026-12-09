@@ -27,7 +27,7 @@ DEFAULT_CONFIG = Path(__file__).resolve().parent / "config/sand.json"
 LOAD_GAINS = ("load_boom", "load_arm", "load_bucket")
 # Solver settings that can change between episodes without rebuilding its grid or particle pool.
 SOIL_PARAMETERS = ("friction", "cohesion", "repose", "settle_seconds", "settle_speed", "bulk_density",
-                   "cut_resistance", *LOAD_GAINS)
+                   "cut_resistance", "min_soil_speed", *LOAD_GAINS)
 TERRAIN_RANGES = ("level", "roughness", "roughness_scale", "tilt", "hills", "hill_height", "hill_radius",
                   "holes", "hole_depth", "hole_radius", "elongation", "flat")
 TERRAIN_SETTINGS = ("level", "tilt", "roughness", "roughness_scale", "seed", "shapes")

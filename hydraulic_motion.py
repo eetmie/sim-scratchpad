@@ -26,8 +26,6 @@ DT = 0.01
 # Boom, arm and bucket stall torques [N·m], both directions. Placeholders set by feel against the PBD loads;
 # replace with relief pressure x cylinder area x lever arm (docs/load_aware_dynamics.md in the actuator repo).
 STALL_NM = (12.0, 8.0, 3.0)
-# The sand never slows a joint below this share of its free speed, so the machine cannot get stuck in it.
-MIN_SOIL_SPEED = 0.5
 GAMEPAD_DEADZONE = 0.30  # Direct valve teleop in Isaac-hydraulic-actuator/sim.py.
 
 
@@ -86,7 +84,7 @@ class HydraulicSoilGate:
         torque = self.load_gain * solver_torque
         load = torch.as_tensor(torque, dtype=torch.float32).reshape(1, 3)
         velocity = torch.as_tensor(free_velocity, dtype=torch.float32).reshape(1, 3)
-        factor = np.maximum(self.gate(load, velocity, DT).numpy()[0], MIN_SOIL_SPEED)
+        factor = np.maximum(self.gate(load, velocity, DT).numpy()[0], self.feedback.min_speed)
         self.peak_abs_solver_torque_nm = np.maximum(self.peak_abs_solver_torque_nm, np.abs(solver_torque))
         self.peak_abs_torque_nm = np.maximum(self.peak_abs_torque_nm, np.abs(torque))
         self.min_speed_factor = np.minimum(self.min_speed_factor, factor)

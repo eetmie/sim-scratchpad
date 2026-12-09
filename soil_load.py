@@ -19,6 +19,8 @@ class SoilLoad:
         self._lock = threading.Lock()
         self._sample = None
         self.gain = np.ones(3)  # per-joint load scale, set by SandController from the sand config
+        # The sand never slows a joint below this share of its free speed, so the machine cannot get stuck in it.
+        self.min_speed = 0.5
 
     def reset(self):
         with self._lock:

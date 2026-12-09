@@ -354,8 +354,12 @@ class SandController:
             self.parameters["bulk_density"] = bulk_density
         self.soil.enable_bucket_impulse(self.parameters["bulk_density"])
         self.feedback = feedback
-        self.feedback.gain = np.array([self.parameters[name] for name in LOAD_GAINS])
+        self._set_load_parameters()
         self.feedback.reset()
+
+    def _set_load_parameters(self):
+        self.feedback.gain = np.array([self.parameters[name] for name in LOAD_GAINS])
+        self.feedback.min_speed = self.parameters["min_soil_speed"]
 
     def set_soil(self, **parameters):
         """Change soil parameters between steps; config/sand.json lists the names."""
@@ -368,7 +372,7 @@ class SandController:
                 setattr(self.soil.cfg, name, float(value))
         self.soil.plan_dt = None  # recorded kernel launches capture friction and cohesion
         if self.feedback is not None:
-            self.feedback.gain = np.array([self.parameters[name] for name in LOAD_GAINS])
+            self._set_load_parameters()
             if "bulk_density" in parameters:
                 self.soil.enable_bucket_impulse(self.parameters["bulk_density"])
 

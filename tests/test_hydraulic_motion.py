@@ -128,7 +128,7 @@ def test_external_load_gate_slows_only_physical_arm_motion_and_resets(gain):
     except FileNotFoundError as error:
         pytest.skip(str(error))
     torque = np.array([-9. / gain, 0., 0.])
-    feedback = SimpleNamespace(torques=lambda position: torque)
+    feedback = SimpleNamespace(torques=lambda position: torque, min_speed=0.0)
     gate = HydraulicSoilGate(repo, feedback, [12, 8, 3], load_gain=gain)
     rig = SceneJoints(scene())
     motion = HydraulicMotion(rig.initial, rig.limits, dynamics=False, soil_gate=gate)
@@ -158,7 +158,7 @@ def test_load_far_past_stall_still_leaves_half_the_free_speed():
         repo = actuator_checkout()
     except FileNotFoundError as error:
         pytest.skip(str(error))
-    feedback = SimpleNamespace(torques=lambda position: np.array([-60., -40., -15.]))  # five times the stall
+    feedback = SimpleNamespace(torques=lambda position: np.array([-60., -40., -15.]), min_speed=0.5)  # five times the stall
     gate = HydraulicSoilGate(repo, feedback, [12, 8, 3])
     rig = SceneJoints(scene())
     motion = HydraulicMotion(rig.initial, rig.limits, dynamics=False, soil_gate=gate)
