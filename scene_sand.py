@@ -8,7 +8,7 @@ from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade, Vt
 
 from sand_random import LOAD_GAINS, SOIL_PARAMETERS, load_config, random_soil, random_terrain, terrain_surface
 from soil import HALF_WIDTH, PROFILE
-from world_contact import COLLISION_SCOPE, WorldColliders
+from world_contact import COLLISION_SCOPE, WorldColliders, object_stamp
 
 PIT_PATH = "/Environment/SandPit"
 MAT_PATH = f"{COLLISION_SCOPE}/floor"
@@ -229,7 +229,7 @@ def create_soil(device=None, *, stage=None, backend="pbd"):
     soil.plain = np.where(soil.block, rim - DEPTH, outside).astype(np.float32)
     if stage is not None:
         WorldColliders(stage).raise_ground(soil.cx, soil.cy, soil.plain)
-    soil.reset(top=rim)
+    soil.reset(top=rim, stamp=None if stage is None else object_stamp(stage, soil.cx, soil.cy))
     return soil
 
 
@@ -391,7 +391,8 @@ class SandController:
             self.sampled["terrain"] = terrain
             xy = np.dstack((self.soil.cx, self.soil.cy))
             top = rim_height(xy) + terrain_surface(terrain, local_xy(xy), PIT_SIZE / 2, DEPTH, self.soil.cfg.cell)
-        self.soil.reset(top=top)
+        # Objects such as the container are stamped where they stand now, so a moved one is picked up.
+        self.soil.reset(top=top, stamp=object_stamp(self.stage, self.soil.cx, self.soil.cy))
         self._carry = 0.0
         self.previous_transform = self.bucket.ComputeLocalToWorldTransform(Usd.TimeCode.Default())
         self.layer.Clear()

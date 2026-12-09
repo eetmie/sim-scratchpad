@@ -8,6 +8,9 @@ from scipy.spatial import ConvexHull
 
 
 COLLISION_SCOPE = "/Environment/collisions"
+# Objects on the floor that the arm and the sand collide with. Unlike the scope they may move between episodes,
+# so the sand reads their pose at every reset.
+OBJECTS = ("/World/container",)
 
 
 def _triangles(prim):
@@ -45,21 +48,60 @@ def _triangle_hits_hull(triangle, planes, padding, section_point, outward, borde
     return ((enter <= leave) & ~parallel_outside).any()
 
 
+def _world_triangles(stage, paths):
+    """World-space triangles of the enabled meshes and cubes under ``paths``."""
+    surfaces = []
+    cache = UsdGeom.XformCache()
+    for path in paths:
+        root = stage.GetPrimAtPath(path)
+        if not root:
+            continue
+        for prim in Usd.PrimRange(root):
+            if not (prim.IsA(UsdGeom.Mesh) or prim.IsA(UsdGeom.Cube)):
+                continue
+            collision = UsdPhysics.CollisionAPI(prim)
+            if collision and not collision.GetCollisionEnabledAttr().Get():
+                continue
+            matrix = np.asarray(cache.GetLocalToWorldTransform(prim))
+            surfaces.append(_triangles(prim) @ matrix[:3, :3] + matrix[3, :3])
+    return np.concatenate(surfaces) if surfaces else np.empty((0, 3, 3))
+
+
+def object_stamp(stage, x, y, *, sample=0.002):
+    """Per-cell top of the objects' near-horizontal faces [m] on the soil grid ``x``, ``y``; NaN where there is none.
+
+    This is ``Soil.restamp``'s input. The highest such face in a cell is the rim over a wall and the inner
+    floor inside, so an open container stays open and holds what falls in. Faces are sampled every ``sample``
+    metres, so a wall thinner than a cell still marks the cells it crosses.
+    """
+    stamp = np.full(x.shape, np.nan, np.float32)
+    triangles = _world_triangles(stage, OBJECTS)
+    normals = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
+    flat = np.abs(normals[:, 2]) > 0.2 * np.linalg.norm(normals, axis=1)  # winding varies, and the max needs none
+    cell = x[0, 1] - x[0, 0]
+    x0, y0 = x[0, 0] - cell / 2, y[0, 0] - cell / 2
+    for a, b, c in triangles[flat]:
+        n = int(np.ceil(max(np.linalg.norm(b - a), np.linalg.norm(c - a), np.linalg.norm(c - b)) / sample)) + 1
+        u, v = np.mgrid[:n + 1, :n + 1].reshape(2, -1) / n
+        keep = u + v <= 1
+        points = a + np.outer(u[keep], b - a) + np.outer(v[keep], c - a)
+        ix = np.floor((points[:, 0] - x0) / cell).astype(int)
+        iy = np.floor((points[:, 1] - y0) / cell).astype(int)
+        inside = (ix >= 0) & (ix < x.shape[1]) & (iy >= 0) & (iy < x.shape[0])
+        np.fmax.at(stamp, (iy[inside], ix[inside]), points[inside, 2].astype(np.float32))
+    return stamp
+
+
 class WorldColliders:
     def __init__(self, stage):
-        surfaces = []
-        scope = stage.GetPrimAtPath(COLLISION_SCOPE)
-        if scope:
-            cache = UsdGeom.XformCache()
-            for prim in Usd.PrimRange(scope):
-                if not (prim.IsA(UsdGeom.Mesh) or prim.IsA(UsdGeom.Cube)):
-                    continue
-                collision = UsdPhysics.CollisionAPI(prim)
-                if collision and not collision.GetCollisionEnabledAttr().Get():
-                    continue
-                matrix = np.asarray(cache.GetLocalToWorldTransform(prim))
-                surfaces.append(_triangles(prim) @ matrix[:3, :3] + matrix[3, :3])
-        triangles = np.concatenate(surfaces) if surfaces else np.empty((0, 3, 3))
+        # shortcut: object poses are read once; a robot run that moves the container needs a new WorldColliders.
+        self.ground = _world_triangles(stage, (COLLISION_SCOPE,))  # fixed surfaces raised into the soil's floor
+        objects = _world_triangles(stage, OBJECTS)
+        # The machine rocks on its tracks when the bucket presses down, so an object's floor gives a little rather
+        # than stopping the arm: only its walls stop it, and the room floor under the object still does.
+        upright = np.cross(objects[:, 1] - objects[:, 0], objects[:, 2] - objects[:, 0])
+        flat = np.abs(upright[:, 2]) > 0.7 * np.linalg.norm(upright, axis=1)
+        triangles = np.concatenate((self.ground, objects[~flat]))
         normals = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
         lengths = np.linalg.norm(normals, axis=1)
         valid = lengths > 1e-12
@@ -123,7 +165,8 @@ class WorldColliders:
 
     def raise_ground(self, x, y, ground):
         """Rasterize the upper surface into the soil's existing support height field."""
-        for triangle, lo, hi in zip(self.triangles, self.lo, self.hi):
+        for triangle in self.ground:
+            lo, hi = triangle.min(axis=0), triangle.max(axis=0)
             a, b, c = triangle
             u, v = b - a, c - a
             det = u[0] * v[1] - u[1] * v[0]
