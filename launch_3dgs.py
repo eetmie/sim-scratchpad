@@ -316,7 +316,7 @@ def parse_arguments(argv: list[str] | None = None):
     load.add_argument("--no-soil-load", action="store_true",
                       help="Drive the digging demo with the free-motion MLPs for comparison.")
     load.add_argument("--soil-stall-nm", type=float, nargs=3, metavar=("BOOM", "ARM", "BUCKET"),
-                      help="Experimental stall torque in N m per joint, shared by both directions (12 8 3).")
+                      help="Stall torque in N m per joint, both directions; default hydraulic_motion.STALL_NM.")
     parser.add_argument(
         "--ir-width", type=int, help="IR image width (demo 224, ROS cameras 640), preserving field of view."
     )
@@ -389,7 +389,7 @@ def save_snapshot(app, viewport, path):
 
 def create_motion(args, stage, command_source, bridge, sand=None, *, floating=False):
     from basin_contact import BasinContact
-    from hydraulic_motion import Gamepad, HydraulicMotion, HydraulicSoilGate, MotionWorker, SceneJoints
+    from hydraulic_motion import Gamepad, HydraulicMotion, HydraulicSoilGate, MotionWorker, SceneJoints, STALL_NM
 
     joints = SceneJoints(stage)
     soil_gate = None
@@ -397,7 +397,7 @@ def create_motion(args, stage, command_source, bridge, sand=None, *, floating=Fa
         from soil_load import SoilLoad
 
         feedback = SoilLoad(joints)
-        stall_nm = args.soil_stall_nm or (12.0, 8.0, 3.0)
+        stall_nm = args.soil_stall_nm or STALL_NM
         soil_gate = HydraulicSoilGate(args.actuator_repo, feedback, stall_nm)
         sand.enable_load_feedback(feedback)
         logger.info("Soil load boom/arm/bucket stall torques %s N m (experimental)", stall_nm)

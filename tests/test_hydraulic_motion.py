@@ -153,6 +153,22 @@ def test_external_load_gate_slows_only_physical_arm_motion_and_resets(gain):
     np.testing.assert_allclose(motion.velocity, [0.2, 0.5, 0.25, 0.125])
 
 
+def test_load_far_past_stall_still_leaves_half_the_free_speed():
+    try:
+        repo = actuator_checkout()
+    except FileNotFoundError as error:
+        pytest.skip(str(error))
+    feedback = SimpleNamespace(torques=lambda position: np.array([-60., -40., -15.]))  # five times the stall
+    gate = HydraulicSoilGate(repo, feedback, [12, 8, 3])
+    rig = SceneJoints(scene())
+    motion = HydraulicMotion(rig.initial, rig.limits, dynamics=False, soil_gate=gate)
+    motion.arm_model = SimpleNamespace(predict_velocity=lambda *_: [0.5, 0.25, 0.125, 0.0], reset=lambda: None)
+    for _ in range(50):
+        motion.step([0.25, 1, 1, 1])
+    np.testing.assert_allclose(motion.velocity[1:], [0.25, 0.125, 0.0625])
+    np.testing.assert_allclose(gate.report()["min_speed_factor"], 0.5)
+
+
 def test_worker_advances_while_main_thread_waits_for_a_slow_frame():
     motion = HydraulicMotion(np.zeros(4), np.array([[-10, 10]] * 4), dynamics=False)
     worker = MotionWorker(motion)
