@@ -306,6 +306,36 @@ class MotionWorker:
         }
 
 
+class SteppedWorker(MotionWorker):
+    """MotionWorker without its thread, for scripted collection: each sample advances exactly one camera frame
+    of model time, however long the frame took to render. The valves get each command ``delay`` ticks late,
+    with Gaussian ``noise`` on the open ones; both are set per episode."""
+
+    def __init__(self, motion, fps):
+        super().__init__(motion)
+        self.fps, self.frames = fps, 0
+        self.delay, self.noise, self.rng = 0, 0.0, np.random.default_rng()
+        self.queue = deque()
+
+    def start(self):
+        self.started = time.perf_counter()
+
+    def sample_timed(self, command=None, reset=False):
+        if reset:
+            self.motion.reset()
+            self.queue.clear()
+        else:
+            command = np.zeros(4) if command is None else np.asarray(command, dtype=float)
+            command = np.clip(command + self.rng.normal(0, self.noise, 4) * (command != 0), -1, 1)
+            self.frames += 1
+            ticks = int(self.frames / (self.fps * DT)) - int((self.frames - 1) / (self.fps * DT))
+            for _ in range(ticks):
+                self.queue.append(command)
+                self.motion.step(self.queue.popleft() if len(self.queue) > self.delay else np.zeros(4))
+        self.finished = time.perf_counter()
+        return self.motion.position.copy(), self.motion.steps * DT
+
+
 def percentiles(values):
     return dict(zip(("median", "p95", "max"), map(float, np.percentile(list(values), [50, 95, 100])))) if values else {}
 
@@ -320,10 +350,8 @@ class SceneJoints:
 
         self.stage, self.ops, self.joints = stage, {}, []
         self.root = ROBOT
+        self.refresh_base()
         cache = UsdGeom.XformCache()
-        self.root_inverse = np.linalg.inv(np.asarray(cache.GetLocalToWorldTransform(stage.GetPrimAtPath(ROBOT))).T)
-        base_path = f"{ROBOT}/lower_carriage"
-        self.base = np.asarray(cache.GetLocalToWorldTransform(stage.GetPrimAtPath(base_path))).T
         self.initial = np.zeros(len(JOINTS))
         self.limits = np.empty((len(JOINTS), 2))
         for name in (*JOINTS, "fix_tool"):
@@ -353,6 +381,15 @@ class SceneJoints:
                     [revolute.GetLowerLimitAttr().Get(), revolute.GetUpperLimitAttr().Get()]
                 )
             self.joints.append((parent, child, frames[0], np.linalg.inv(frames[1]), axis, index))
+
+    def refresh_base(self):
+        """Read the machine's placement again, after it was moved in USD."""
+        from pxr import UsdGeom
+
+        cache = UsdGeom.XformCache()
+        root = self.stage.GetPrimAtPath(self.root)
+        self.root_inverse = np.linalg.inv(np.asarray(cache.GetLocalToWorldTransform(root)).T)
+        self.base = np.asarray(cache.GetLocalToWorldTransform(self.stage.GetPrimAtPath(f"{self.root}/lower_carriage"))).T
 
     def world_transforms(self, position):
         world = {f"{self.root}/lower_carriage": self.base}

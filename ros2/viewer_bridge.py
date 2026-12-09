@@ -165,6 +165,16 @@ class ViewerRosBridge:
             # Replace stamp and payload together for the hydraulic worker.
             self.received_valves = time.monotonic(), tuple(v * sign for v, sign in zip(values, COMMAND_SIGN))
 
+    def publish_command(self, valves):
+        """Publish a scripted operator's valve command [slew, lift, tilt, scoop] (URDF signs) as teleop would."""
+        if not hasattr(self, "command_publisher"):
+            from std_msgs.msg import Float32MultiArray
+
+            self.command_publisher = self.node.create_publisher(Float32MultiArray, COMMAND_TOPIC, 10)
+            self.command_type = Float32MultiArray
+        values = [float(v * sign) for v, sign in zip(valves, COMMAND_SIGN)]
+        self.command_publisher.publish(self.command_type(data=values))
+
     def receive_episode_request(self, msg):
         if msg.data in ("keep", "discard"):
             self.episode_requests.append(msg.data)

@@ -75,6 +75,16 @@ def ros_arguments(parser):
 def validate_ros_arguments(parser, args):
     if args.ros_teleop and not (args.ros and args.mode == "gamepad"):
         parser.error("--ros-teleop requires --ros and --mode gamepad")
+    if args.expert is not None:
+        if not (args.ros and args.mode == "gamepad") or args.ros_teleop or args.expert < 1:
+            parser.error("--expert CYCLES (at least 1) requires --ros and --mode gamepad, without --ros-teleop")
+        args.ros_time = "fixed"  # one camera frame of model time per rendered frame, however slow the render
+        if args.sand_seed is None:  # every episode draws new sand; the seed makes the session repeatable
+            import random
+
+            args.sand_seed = random.randrange(1 << 31)
+    elif args.episodes is not None:
+        parser.error("--episodes requires --expert")
     if args.ros:
         args.depth_maps = True
         if args.mapping != "robot":
@@ -99,9 +109,8 @@ def start_ros(args, stage, depth_mapping, replay, app):
     if not manager.is_extension_enabled("isaacsim.ros2.bridge"):
         raise RuntimeError("Could not enable Isaac's ROS 2 bridge; check the ROS launch environment")
     app.update()
-    clock = FrameClock(
-        args.ros_time, depth_mapping.profile["map_hz"], [f["timestamp_ns"] for f in replay] if replay else ()
-    )
+    hz = depth_mapping.robot_policy.policy["capture"]["ir_fps"] if args.expert else depth_mapping.profile["map_hz"]
+    clock = FrameClock(args.ros_time, hz, [f["timestamp_ns"] for f in replay] if replay else ())
     bridge = ViewerRosBridge(
         depth_mapping.profile,
         clock_mode=clock.mode,
@@ -192,7 +201,8 @@ class LiveSensors:
     def for_viewer(cls, mapping, ros):
         if not (mapping and mapping.ir_views and mapping.robot_policy and mapping.capture_hz):
             return None
-        if ros and ros.clock.mode != "wall":
+        if ros and not (ros.clock.mode == "wall"
+                        or ros.clock.mode == "fixed" and ros.clock.hz == mapping.robot_policy.policy["capture"]["ir_fps"]):
             return None
         if not 0 < mapping.capture_hz <= mapping.robot_policy.policy["capture"]["ir_fps"]:
             return None
@@ -201,6 +211,9 @@ class LiveSensors:
         return live
 
     def pace(self):
+        if self.ros and self.ros.clock.mode == "fixed":  # scripted collection: the next exposure, no waiting
+            self.slot += 1
+            return
         if self.origin is None:
             self.origin = time.monotonic()
         next_slot = self.slot + 1
@@ -311,7 +324,11 @@ def parse_arguments(argv: list[str] | None = None):
                              "mpm: the whole pit as a Newton MPM continuum (CUDA).")
     parser.add_argument("--sand-config", type=Path,
                         help="Soil parameters, starting terrain shapes and random ranges that replace parts of config/sand.json.")
-    parser.add_argument("--task", default="dig sand from the pit and dump it into the container",
+    parser.add_argument("--expert", type=int, metavar="CYCLES",
+                        help="Scripted collection: dig_expert.DigExpert digs, carries and pours CYCLES times per "
+                             "episode on a fixed 30 Hz clock, then draws a new scene. Needs --ros and --mode gamepad.")
+    parser.add_argument("--episodes", type=int, help="Stop after this many episodes (with --expert).")
+    parser.add_argument("--task", default="move the sand into the container",
                         help="Task text on each episode's start event, for the LeRobot dataset (gamepad mode).")
     parser.add_argument("--sand-seed", type=int,
                         help="Draw new terrain and soil parameters from the config's ranges on every reset.")
@@ -481,6 +498,7 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
     ros_frames = None
     live = None
     worker = None
+    expert = None
     articulation = None
     sand = None
     sand_step_ms, sand_publish_ms = deque(maxlen=10000), deque(maxlen=10000)
@@ -545,8 +563,19 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
             cleanup.callback(ros_frames.close)
         if args.mode == "gamepad":
             joints, worker, command_source = create_motion(
-                args, stage, command_source, ros_frames.bridge if ros_frames else None, sand, floating=floating
+                args, stage, command_source if args.expert is None else (lambda: (None, False)),
+                ros_frames.bridge if ros_frames else None, sand, floating=floating
             )
+            if args.expert is not None:
+                from dig_expert import DigExpert
+                from hydraulic_motion import DT, SteppedWorker
+
+                worker = SteppedWorker(worker.motion, ros_frames.clock.hz)
+                if worker.motion.soil_gate is not None:
+                    worker.motion.soil_gate.feedback.clock = lambda: worker.motion.steps * DT
+                expert = command_source = DigExpert(stage, joints, worker, sand, ros_frames.bridge.episode_requests,
+                                                    cycles=args.expert, seed=args.sand_seed)
+                logger.info("Expert collection: %d cycles per episode, seed %d", args.expert, args.sand_seed)
             if floating:
                 from floating_base import FloatingArticulation
 
@@ -577,13 +606,19 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
             pose_reset = False
             if worker is not None:
                 command, pose_reset = command_source() if command_source is not None else (None, False)
+                if expert is not None:  # published after the last frame's clock: the action paired with that frame
+                    stream.wait()
+                    ros_frames.bridge.publish_command(command)
                 requested = ros_frames.bridge.next_episode_request() if ros_frames is not None else None
                 if requested or pose_reset:  # the operator's keep/discard, or B/R in the Isaac window (a keep)
                     pose_reset = True
                     episode += 1
                     logger.info("Episode %d starts (the last one: %s)", episode, requested or "keep")
                     if ros_frames is not None:
-                        ros_frames.bridge.event_info["end"] = {"success": requested != "discard"}
+                        ros_frames.bridge.event_info["end"] = {"success": requested != "discard",
+                                                               **(expert.result if expert is not None else {})}
+                    if args.episodes and episode >= args.episodes:
+                        break
                 position, motion_time = worker.sample_timed(command, pose_reset)
                 if articulation is None:
                     joints.apply(position)
@@ -616,7 +651,8 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
                     sand.reset()
                     if ros_frames is not None and not replay:  # the next start event records this episode's sand
                         ros_frames.bridge.event_info["start"] = {"soil": dict(sand.parameters),
-                                                                 "terrain": sand.sampled.get("terrain")}
+                                                                 "terrain": sand.sampled.get("terrain"),
+                                                                 **(expert.sampled if expert is not None else {})}
                     if args.sand_seed is not None:
                         logger.info("Random sand: %s", json.dumps(sand.sampled))
                 elif motion_time > previous_motion_time:

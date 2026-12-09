@@ -71,6 +71,34 @@ The saved scene enables `/World/excavator_bucket/lower_carriage/FixedJoint` for 
 
 The room was scanned with an iPhone 15 and Spirula Studio. The excavator USD and URDF derive from Isaac-hydraulic-actuator. [Robot asset source](https://github.com/eetmie/Isaac-hydraulic-actuator/tree/4775a97) · [Apache 2.0 license](assets/excavator_bucket.LICENSE)
 
+## Automated data collection
+
+`dig_expert.py` is a scripted operator. It digs the fullest reachable swath in the pit, carries the load to the
+container and pours it, a few times per episode, so the height map changes as the pit empties. Between episodes it
+draws a new scene:
+
+- uneven sand and its soil parameters (`config/sand.json`);
+- small shifts of the machine and the container;
+- light placement, intensity and colour;
+- the operator's pace, command delay (0 to 40 ms) and valve noise.
+
+The draw goes on each episode's start event. An episode is kept when no phase timed out and sand reached the
+container.
+
+```bash
+ros2/collect.sh ~/GitHub/ros-excavator/bags/sand-001 --episodes 20       # recorder + headless sim; --expert 2 for 2 cycles
+cd ~/GitHub/ros-excavator && uv run bag_to_lerobot.py profiles/kaivuri_ir.json bags/sand-001 --root datasets/sand_v1
+```
+
+The sim runs on a fixed 30 Hz clock, however slowly it renders, so the dataset has a steady frame rate. The bag
+records anything published on `/excavator/command` as the action. Stop teleop nodes first, or give the run its
+own `ROS_DOMAIN_ID`. To watch
+the expert without ROS, render an overview at 10x:
+
+```bash
+uv run --no-sync python tools/auto_dig.py --video logs/expert.mp4 --expert-minutes 5 --seed 1
+```
+
 ## Real robot and Isaac Sim
 
 [![Real and simulated cabin IR, boom IR, front heightmap and surround heightmap during the same excavator movement](media/excavator-sensor-preview.webp)](media/excavator-sensor-replay.mp4?raw=true)
