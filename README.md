@@ -86,7 +86,7 @@ The draw goes on each episode's start event. An episode is kept when no phase ti
 container.
 
 ```bash
-ros2/collect.sh ~/GitHub/ros-excavator/bags/sand-001 --episodes 20       # recorder + headless sim; --expert 2 for 2 cycles
+ros2/collect.sh ~/GitHub/ros-excavator/bags/sand-001 --episodes 20       # recorder + headless sim; --expert N for N cycles (default 10)
 cd ~/GitHub/ros-excavator && uv run bag_to_lerobot.py profiles/kaivuri_ir.json bags/sand-001 --root datasets/sand_v1
 ```
 

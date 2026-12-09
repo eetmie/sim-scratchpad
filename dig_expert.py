@@ -20,6 +20,12 @@ REAL_SCOOP = ((0.035, 0.92, 36), (0.06, 0.76, 26), (0.10, 0.73, 15), (0.14, 0.67
 SCOOP_LENGTH = REAL_SCOOP[-1][0]
 BUCKET_HALF_WIDTH = 0.04
 POUR_ABOVE = 0.10  # teeth above the container's top while the full bucket is carried over it [m]
+# The teeth stop this far beyond the container's centre [m]: sand leaves the bucket while it is still opening,
+# nearer the machine, so aiming the teeth at the centre dropped it at the near wall.
+POUR_BEYOND = 0.08
+# When the sand holds the bucket, raise the boom a little, as an operator does: after this long without progress
+# [10 ms ticks], at this valve opening, by at most this much per cycle [rad].
+RELIEF_AFTER, RELIEF_VALVE, RELIEF_MAX = 50, 0.6, math.radians(6)
 
 # Per-episode ranges: (low, high) drawn uniformly.
 RANGES = {
@@ -111,12 +117,20 @@ class AutoDig:
             swing[0] = self._slew0 + math.radians(turn)
             # Solve the pour (teeth over the middle, floor tipped 60 degrees down), then carry the bucket out there
             # still curled; reaching out curled would ask for an angle the arm cannot hold that far out.
-            pour, error = self._solve((float(np.hypot(*towards)), top + POUR_ABOVE, 60, turn), swing)
+            pour, error = self._solve((float(np.hypot(*towards)) + POUR_BEYOND, top + POUR_ABOVE, 60, turn), swing)
             self.ik_error = max(self.ik_error, error)
             over = pour.copy()
             over[3] = curl[3]
+            # Leave the bucket open: the next scoop starts open anyway, and curling it back costs a stroke.
+            clear = pour.copy()
+            clear[1] = least_squares(lambda boom: self.teeth(np.array((clear[0], boom[0], *clear[2:])))[0][2] - carry,
+                                     clear[1], bounds=(limits[1, 0], limits[1, 1])).x[0]
+            back = clear.copy()
+            back[0] = self._slew0
             self.phases += [("curl", [curl]), ("lift", [lift]), ("swing", [swing]), ("carry", [over]),
-                            ("dump", [pour]), ("clear", [swing]), ("return", [lift])]
+                            ("dump", [pour]), ("clear", [clear]), ("return", [back])]
+        q = self.phases[-1][1][-1]
+        self._raise = 1.0 if self.teeth(q + (0, 0.01, 0, 0))[0][2] > self.teeth(q)[0][2] else -1.0
         self.reset()
 
     def teeth(self, position):
@@ -155,7 +169,9 @@ class AutoDig:
     def reset(self):
         self.phase = self.index = self.ticks = 0
         self._moving = np.ones(4, dtype=bool)
-        self.timeouts, self.phase_ticks = [], {}
+        self.timeouts, self.phase_ticks, self.stalls = [], {}, 0
+        self.lift_offset, self.reliefs = 0.0, 0
+        self._best, self._since = np.inf, 0
 
     @property
     def done(self):
@@ -167,12 +183,25 @@ class AutoDig:
         if self.done:
             return np.zeros(4)
         name, targets = self.phases[self.phase]
-        error = targets[self.index] - position
+        digging = name in ("penetrate", "scoop", "curl")
+        target = targets[self.index].copy()
+        if digging:
+            target[1] += self.lift_offset  # the rest of the cut follows a boom the sand made us raise
+        error = target - position
         last = self.index == len(targets) - 1
         self.ticks += ticks
         # A phase that the sand stalls is abandoned after its time budget, so a trial reports the struggle and still ends.
         reached = np.abs(error).max() < 0.03
+        # Progress while digging is the bucket and arm closing in; a relief raise of the boom is not progress.
+        worst = np.abs(np.delete(error, 1) if digging else error).max()
+        # In the sand a point just past the pit floor or wall cannot be reached; carry on, as an operator would,
+        # once the arm has stopped closing in on it for 1.5 s.
+        self._best, self._since = (worst, 0) if worst < self._best - 0.005 else (self._best, self._since + ticks)
+        if name in ("penetrate", "scoop") and self._since > 150:
+            reached = True
+            self.stalls += 1
         if reached or self.ticks > (600 + 150 * len(targets)) / self.pace:
+            self._best, self._since = np.inf, 0
             if not last and reached:
                 self.index += 1
             else:
@@ -187,6 +216,12 @@ class AutoDig:
         self._moving = np.abs(error) > np.where(self._moving, 0.01, 0.02)
         valves = np.where(self._moving, np.sign(error) * np.clip(DEAD_VALVE + 2.0 * np.abs(error), 0, self.pace), 0.0)
         valves[0] = np.clip(2.0 * error[0], -self.pace, self.pace)  # the slew has no dead zone
+        if digging and self._since > RELIEF_AFTER and self._raise * self.lift_offset < RELIEF_MAX:
+            if self._since - ticks <= RELIEF_AFTER:
+                self.reliefs += 1
+            self.lift_offset = self._raise * max(self._raise * (position[1] - targets[self.index][1]),
+                                                 self._raise * self.lift_offset)
+            valves[1] = self._raise * RELIEF_VALVE * self.pace
         return valves
 
 
@@ -232,13 +267,14 @@ class DigExpert:
 
         self.stage, self.rig, self.worker, self.sand, self.requests = stage, rig, worker, sand, requests
         self.cycles, self.rng = cycles, np.random.default_rng(seed)
+        worker.rng = np.random.default_rng(self.rng.integers(1 << 31))  # repeatable valve noise
         self.authored = {}
         for path in (MACHINE, CONTAINER, *LIGHTS):
             ops = {op.GetOpName(): op for op in UsdGeom.Xformable(stage.GetPrimAtPath(path)).GetOrderedXformOps()}
             self.authored[path] = ops, {name: op.Get() for name, op in ops.items()}
         self.intensity = {path: stage.GetPrimAtPath(path).GetAttribute("inputs:intensity").Get() for path in LIGHTS}
         self.plan, self.cycle, self.steps, self.waiting = None, 0, None, True
-        self.timeouts, self.result = [], {}
+        self.timeouts, self.stalls, self.reliefs, self.result = [], 0, 0, {}
         self.randomize()
 
     def _place(self, path, shift, yaw_deg):
@@ -336,13 +372,16 @@ class DigExpert:
         if not self.plan.done:
             return command, False
         self.timeouts += self.plan.timeouts
+        self.stalls += self.plan.stalls
+        self.reliefs += self.plan.reliefs
         self.plan, self.cycle = None, self.cycle + 1
         if self.cycle < self.cycles:
             return np.zeros(4), False
         poured = self.container_ml() - self.start_ml
-        self.result = {"container_ml": round(poured, 1), "timeouts": self.timeouts}
+        self.result = {"container_ml": round(poured, 1), "timeouts": self.timeouts, "stalls": self.stalls,
+                       "boom_reliefs": self.reliefs}
         self.requests.append("keep" if poured > 50.0 * self.cycles and not self.timeouts else "discard")
-        self.cycle, self.timeouts, self.waiting = 0, [], True
+        self.cycle, self.timeouts, self.stalls, self.reliefs, self.waiting = 0, [], 0, 0, True
         self.randomize()
         return np.zeros(4), False
 

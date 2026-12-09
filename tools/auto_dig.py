@@ -82,7 +82,7 @@ def trial(stage, *, seed=None, config=None, device=None, on_frame=None, backend=
         sand.close()
 
 
-def expert_session(stage, *, seed=None, minutes=3.0, cycles=3, config=None, on_frame=None):
+def expert_session(stage, *, seed=None, minutes=3.0, cycles=10, config=None, on_frame=None):
     """Run DigExpert episodes as launch_3dgs --expert does, without ROS, for ``minutes`` of model time."""
     from collections import deque
 
@@ -109,7 +109,7 @@ def expert_session(stage, *, seed=None, minutes=3.0, cycles=3, config=None, on_f
                 reports.append({"episode": episode, "outcome": requests.popleft(), **expert.result,
                                 "scene": expert.sampled["scene"]})
                 print(json.dumps({key: reports[-1][key] for key in ("episode", "outcome", "container_ml",
-                                                                     "timeouts")}), flush=True)
+                                                                     "timeouts", "stalls", "boom_reliefs")}), flush=True)
                 episode += 1
             position, model_time = worker.sample_timed(command, reset)
             if reset or previous is None:
@@ -125,7 +125,7 @@ def expert_session(stage, *, seed=None, minutes=3.0, cycles=3, config=None, on_f
         sand.close()
 
 
-def record(path, seed, config, size=(960, 720), *, minutes=None, cycles=3, speed=10):
+def record(path, seed, config, size=(960, 720), *, minutes=None, cycles=10, speed=10):
     """Render one trial, or ``minutes`` of expert episodes at ``speed`` times real time, into an MP4."""
     import cv2
 
@@ -212,7 +212,7 @@ def main():
     parser.add_argument("--expert-minutes", type=float,
                         help="Run the dig-carry-pour expert over random episodes for this much model time; "
                              "with --video, render it at 10x.")
-    parser.add_argument("--cycles", type=int, default=3, help="Expert dig cycles per episode.")
+    parser.add_argument("--cycles", type=int, default=10, help="Expert dig cycles per episode.")
     args = parser.parse_args()
     if args.video:
         record(args.video, args.seed, args.sand_config, minutes=args.expert_minutes, cycles=args.cycles)
