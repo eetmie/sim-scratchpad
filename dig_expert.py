@@ -23,9 +23,11 @@ POUR_ABOVE = 0.10  # teeth above the container's top while the full bucket is ca
 # The teeth stop this far beyond the container's centre [m]: sand leaves the bucket while it is still opening,
 # nearer the machine, so aiming the teeth at the centre dropped it at the near wall.
 POUR_BEYOND = 0.08
-# When the sand holds the bucket, raise the boom a little, as an operator does: after this long without progress
-# [10 ms ticks], at this valve opening, by at most this much per cycle [rad].
-RELIEF_AFTER, RELIEF_VALVE, RELIEF_MAX = 50, 0.6, math.radians(6)
+# When the sand holds the bucket, ease the boom up as an operator does: after this long without progress
+# [10 ms ticks] open the raise valve from its dead zone, wider each tick, until the bucket moves again;
+# at most this much raise per cycle [rad].
+RELIEF_AFTER, RELIEF_RAMP, RELIEF_VALVE, RELIEF_MAX = 50, 0.004, 0.6, math.radians(6)
+SIDE_MARGIN = math.radians(2)  # a plan must also clear the pit and objects slewed this far to either side
 
 # Per-episode ranges: (low, high) drawn uniformly.
 RANGES = {
@@ -194,10 +196,10 @@ class AutoDig:
         reached = np.abs(error).max() < 0.03
         # Progress while digging is the bucket and arm closing in; a relief raise of the boom is not progress.
         worst = np.abs(np.delete(error, 1) if digging else error).max()
-        # In the sand a point just past the pit floor or wall cannot be reached; carry on, as an operator would,
-        # once the arm has stopped closing in on it for 1.5 s.
+        # In the sand a point just past the pit floor cannot be reached; carry on, as an operator would,
+        # once the arm has stopped closing in on it for 3 s despite the boom relief.
         self._best, self._since = (worst, 0) if worst < self._best - 0.005 else (self._best, self._since + ticks)
-        if name in ("penetrate", "scoop") and self._since > 150:
+        if name in ("penetrate", "scoop") and self._since > 300:
             reached = True
             self.stalls += 1
         if reached or self.ticks > (600 + 150 * len(targets)) / self.pace:
@@ -221,7 +223,8 @@ class AutoDig:
                 self.reliefs += 1
             self.lift_offset = self._raise * max(self._raise * (position[1] - targets[self.index][1]),
                                                  self._raise * self.lift_offset)
-            valves[1] = self._raise * RELIEF_VALVE * self.pace
+            opening = min(DEAD_VALVE + RELIEF_RAMP * (self._since - RELIEF_AFTER), RELIEF_VALVE)
+            valves[1] = self._raise * opening * self.pace
         return valves
 
 
@@ -274,7 +277,7 @@ class DigExpert:
             self.authored[path] = ops, {name: op.Get() for name, op in ops.items()}
         self.intensity = {path: stage.GetPrimAtPath(path).GetAttribute("inputs:intensity").Get() for path in LIGHTS}
         self.plan, self.cycle, self.steps, self.waiting = None, 0, None, True
-        self.timeouts, self.stalls, self.reliefs, self.result = [], 0, 0, {}
+        self.timeouts, self.stalls, self.reliefs, self.unclear_plans, self.result = [], 0, 0, 0, {}
         self.randomize()
 
     def _place(self, path, shift, yaw_deg):
@@ -348,13 +351,39 @@ class DigExpert:
 
         centre, top, *_ = container_top(self.stage)
         sites = dig_sites(self.rig, height_at)
-        # Some variety: one of the fullest few swaths, not always the fullest.
-        for index in self.rng.permutation(min(4, len(sites))):
+        # Some variety: one of the fullest few swaths, not always the fullest; then the rest, fullest first.
+        order = [*self.rng.permutation(min(4, len(sites))), *range(4, len(sites))]
+        fallback = None
+        for index in order:
             azimuth, far, _ = sites[index]
             plan = AutoDig(self.rig, height_at, azimuth=azimuth, far=far, dump=(centre, top), pace=self.pace)
-            if plan.ik_error < 0.01:
+            if plan.ik_error >= 0.01:
+                continue
+            if self._collision_free(plan):
                 return plan
-        raise RuntimeError("No reachable dig site in the pit")
+            fallback = fallback or plan
+        if fallback is None:
+            raise RuntimeError("No reachable dig site in the pit")
+        self.unclear_plans += 1
+        return fallback
+
+    def _collision_free(self, plan):
+        """Whether every planned move, also slewed SIDE_MARGIN either way, clears the pit's rim and floor and the
+        world's collision meshes (truck, container, ...): the same hard stops the machine meets."""
+        contact = self.worker.motion.contact
+        if contact is None:
+            return True
+        poses = [self.worker.motion.position.copy(), *(q for _, targets in plan.phases for q in targets)]
+        path = []
+        for a, b in zip(poses, poses[1:]):  # in steps of about a tick's travel: limit pads a step by its length
+            steps = max(1, math.ceil(np.abs(b - a).sum() / 0.02))
+            path += [a + (b - a) * k / steps for k in range(steps)]
+        path.append(poses[-1])
+        for side in (0.0, -SIDE_MARGIN, SIDE_MARGIN):
+            shifted = [q + (side, 0, 0, 0) for q in path]
+            if any(not np.allclose(contact.limit(a, b), b) for a, b in zip(shifted, shifted[1:])):
+                return False
+        return True
 
     def __call__(self):
         """(valve command, reset) for this frame, like Gamepad.read; resets go through ``requests``."""
@@ -379,9 +408,10 @@ class DigExpert:
             return np.zeros(4), False
         poured = self.container_ml() - self.start_ml
         self.result = {"container_ml": round(poured, 1), "timeouts": self.timeouts, "stalls": self.stalls,
-                       "boom_reliefs": self.reliefs}
+                       "boom_reliefs": self.reliefs, "unclear_plans": self.unclear_plans}
         self.requests.append("keep" if poured > 50.0 * self.cycles and not self.timeouts else "discard")
-        self.cycle, self.timeouts, self.stalls, self.reliefs, self.waiting = 0, [], 0, 0, True
+        self.cycle, self.timeouts, self.stalls, self.reliefs, self.unclear_plans = 0, [], 0, 0, 0
+        self.waiting = True
         self.randomize()
         return np.zeros(4), False
 

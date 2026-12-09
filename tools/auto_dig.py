@@ -109,7 +109,8 @@ def expert_session(stage, *, seed=None, minutes=3.0, cycles=10, config=None, on_
                 reports.append({"episode": episode, "outcome": requests.popleft(), **expert.result,
                                 "scene": expert.sampled["scene"]})
                 print(json.dumps({key: reports[-1][key] for key in ("episode", "outcome", "container_ml",
-                                                                     "timeouts", "stalls", "boom_reliefs")}), flush=True)
+                                                                     "timeouts", "stalls", "boom_reliefs",
+                                                                     "unclear_plans")}), flush=True)
                 episode += 1
             position, model_time = worker.sample_timed(command, reset)
             if reset or previous is None:
