@@ -161,14 +161,14 @@ class AutoDig:
         return valves
 
 
-def trial(stage, *, seed=None, config=None, device=None, on_frame=None):
+def trial(stage, *, seed=None, config=None, device=None, on_frame=None, backend="pbd"):
     """Run one scoop on a fresh sand bed and report what the sand let the machine do."""
     from hydraulic_motion import DT
     from launch_3dgs import create_motion, parse_arguments
     from scene_sand import BUCKET_PATH, SandController, rim_height
 
     options = {"config": config, "seed": seed}
-    sand = SandController(stage, device=device, gamepad=True,
+    sand = SandController(stage, device=device, gamepad=True, backend=backend,
                           **{name: value for name, value in options.items() if value is not None})
     try:
         rig, worker, _ = create_motion(
@@ -295,6 +295,7 @@ def main():
     parser.add_argument("--trials", type=int, default=1, help="Seeds seed, seed+1, ... each on a fresh bed.")
     parser.add_argument("--out", type=Path, help="Append one JSON line per trial.")
     parser.add_argument("--device", help="Warp soil device, e.g. cpu or cuda:0.")
+    parser.add_argument("--soil-backend", choices=("pbd", "mpm"), default="pbd")
     args = parser.parse_args()
     if args.video:
         record(args.video, args.seed, args.sand_config)
@@ -307,7 +308,8 @@ def main():
             stage.Load("/World/excavator_bucket")
             stage.SetEditTarget(stage.GetSessionLayer())
             seed = None if args.seed is None and args.trials == 1 else (args.seed or 0) + index
-            reports.append(trial(stage, seed=seed, config=args.sand_config, device=args.device))
+            reports.append(trial(stage, seed=seed, config=args.sand_config, device=args.device,
+                                 backend=args.soil_backend))
             if args.out:
                 args.out.parent.mkdir(parents=True, exist_ok=True)
                 with args.out.open("a") as stream:

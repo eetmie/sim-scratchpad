@@ -195,8 +195,8 @@ def build(stage, texture_asset_path):
     return pit
 
 
-def create_soil(device=None, *, stage=None):
-    """Use the existing soil solver with the measured opening and its sloping rim."""
+def create_soil(device=None, *, stage=None, backend="pbd"):
+    """Use the existing soil solver with the measured opening and its sloping rim; ``backend`` is pbd or mpm."""
     import warp as wp
     import soil as solver
 
@@ -209,9 +209,15 @@ def create_soil(device=None, *, stage=None):
     # config/sand.json matches the recorded compact scoop; 6 mm parcels avoid saturating the bounded pool on that cut.
     material = {name: value for name, value in load_config()["soil"].items()
                 if name in solver.SoilConfig.__dataclass_fields__}
-    soil = solver.Soil(solver.SoilConfig(cell=0.006, floor=floor, ground=floor, capacity=12000,
+    if backend not in ("pbd", "mpm"):
+        raise ValueError(f"Unknown soil backend {backend!r}; expected pbd or mpm")
+    if backend == "mpm":
+        from soil_mpm import MpmSoil as soil_class
+    else:
+        soil_class = solver.Soil
+    soil = soil_class(solver.SoilConfig(cell=0.006, floor=floor, ground=floor, capacity=12000,
                                         substeps=4, iterations=4, **material),
-                       device=device)
+                      device=device)
     xy = np.dstack((soil.cx, soil.cy))
     local = np.abs(local_xy(xy))
     half = PIT_SIZE / 2 + OVERLAP
@@ -303,8 +309,11 @@ class _BedTexture:
 class SandController:
     """Publish resting soil and moving grains into a disposable session layer."""
 
-    def __init__(self, stage, device=None, *, gamepad=False, config=None, seed=None):
-        """``config`` replaces config/sand.json; a ``seed`` draws new terrain and soil on every reset."""
+    def __init__(self, stage, device=None, *, gamepad=False, config=None, seed=None, backend="pbd"):
+        """``config`` replaces config/sand.json; a ``seed`` draws new terrain and soil on every reset.
+
+        ``backend`` "mpm" simulates the whole pit as a Newton MPM continuum instead of PBD grains (CUDA only).
+        """
         self.stage = stage
         self.gamepad = gamepad
         self.step_hz = 60 if gamepad else 120
@@ -312,7 +321,8 @@ class SandController:
         if not self.bucket:
             raise ValueError(f"Missing bucket: {BUCKET_PATH}")
         self.previous_transform = self.bucket.ComputeLocalToWorldTransform(Usd.TimeCode.Default())
-        self.soil = create_soil(device, stage=stage)
+        self.backend = backend
+        self.soil = create_soil(device, stage=stage, backend=backend)
         self.feedback = None
         self._carry = 0.0
         self.config = load_config(config)
@@ -428,6 +438,8 @@ class SandController:
             rotation = Gf.Slerp(t, previous_quaternion, quaternion)
             pose = np.array((*position, *rotation.GetImaginary(), rotation.GetReal()), dtype=np.float32)
             self.soil.step(pose, delta_time / steps)
+        if self.backend == "mpm":
+            self.soil.draw()  # once per frame: the particle copy and the bed fit cost more than a step
         cut = self._cutting_wrench(self.previous_transform, matrix, delta_time)
         after = np.asarray(matrix)
         self.previous_transform = matrix
@@ -452,7 +464,7 @@ class SandController:
         0.5 * density * g * Kp * depth^2 * width, with Kp = tan^2(45 deg + repose / 2).
         """
         gain = self.parameters.get("cut_resistance", 0.0)
-        if not gain:
+        if not gain or self.backend == "mpm":  # the continuum already resists the cut; this term was fitted to it
             return np.zeros((2, 3))
         before, after = np.asarray(before), np.asarray(after)
         edge = np.append(CUT_EDGE, 1.0)

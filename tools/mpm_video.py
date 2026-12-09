@@ -17,45 +17,11 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
 
 
-def skin_frame(sand, points, spacing, column=0.012):
-    """Show MPM particles through the demo's sand surface: the bed as its height field, the rest as grains.
+def skin_frame(sand, points, spacing):
+    """Show MPM particles through the demo's sand surface, as the live MPM backend draws them."""
+    from soil_mpm import skin
 
-    A particle belongs to the bed if sand reaches it from the pit floor without a gap. The bucket's
-    plates leave such a gap, so its load and anything falling are drawn as loose grains.
-    """
-    from scipy.ndimage import map_coordinates
-
-    from scene_sand import DEPTH, PIT_CENTER, PIT_SIZE, local_xy, rim_height
-
-    soil = sand.soil
-    pit = (np.abs(local_xy(np.dstack((soil.cx, soil.cy)))) < PIT_SIZE / 2).all(axis=2)
-    ys, xs = np.nonzero(pit)
-    x0, y0 = soil.cx[ys.min(), xs.min()], soil.cy[ys.min(), xs.min()]
-    floor = float(rim_height(PIT_CENTER)) - DEPTH
-    shape = (int((soil.cy[ys.max(), 0] - y0) / column) + 3, int((soil.cx[0, xs.max()] - x0) / column) + 3)
-    ix = np.floor((points[:, 0] - x0) / column + 0.5).astype(int)
-    iy = np.floor((points[:, 1] - y0) / column + 0.5).astype(int)
-    iz = np.floor((points[:, 2] - floor) / (1.5 * spacing)).astype(int)  # thinner than a bucket plate's gap
-    inside = (ix >= 0) & (ix < shape[1]) & (iy >= 0) & (iy < shape[0]) & (iz >= 0) & (iz < 64)
-    occupied = np.zeros((*shape, 64), bool)
-    occupied[iy[inside], ix[inside], iz[inside]] = True
-    top = np.cumprod(occupied, axis=2).sum(axis=2)
-    bed = inside.copy()
-    bed[inside] = iz[inside] < top[iy[inside], ix[inside]]
-    height = np.full(shape, floor + 0.005, np.float32)  # an emptied column shows the pit floor
-    np.maximum.at(height, (iy[bed], ix[bed]), points[bed, 2] + spacing / 2)
-    window = np.s_[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
-    coordinates = np.array(((soil.cy[window] - y0) / column, (soil.cx[window] - x0) / column))
-    surface = map_coordinates(height, coordinates, order=1, mode="nearest")
-    soil.height[window] = np.where(pit[window], np.maximum(surface, soil.base[window] + 0.005), soil.height[window])
-    soil.version += 1
-    loose = np.flatnonzero(~bed & (points[:, 2] > floor))
-    if len(loose) > len(soil.active):  # the grain pool is bounded; draw an even sample
-        loose = loose[:: len(loose) // len(soil.active) + 1]
-    soil.active[:] = 0
-    soil.active[: len(loose)] = 1
-    soil.positions[: len(loose)] = points[loose]
-    soil.radii[: len(loose)] = 0.8 * spacing
+    skin(sand.soil, points, spacing)
     sand.publish()
 
 

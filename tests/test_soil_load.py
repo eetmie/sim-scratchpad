@@ -14,7 +14,7 @@ from soil_load import SoilLoad
 
 def test_carried_weight_and_moment_across_substeps_and_release(monkeypatch):
     soil = Soil(SoilConfig(size=0.2, capacity=1, substeps=4, iterations=2), device="cpu")
-    monkeypatch.setattr(scene_sand, "create_soil", lambda device, *, stage: soil)
+    monkeypatch.setattr(scene_sand, "create_soil", lambda device, *, stage, backend: soil)
     stage = Usd.Stage.CreateInMemory()
     UsdGeom.Xform.Define(stage, scene_sand.BUCKET_PATH).AddTranslateOp().Set((0, 0, 0.3))
     controller = scene_sand.SandController(stage, device="cpu", gamepad=True)

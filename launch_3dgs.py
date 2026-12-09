@@ -306,7 +306,8 @@ def parse_arguments(argv: list[str] | None = None):
     parser.add_argument(
         "--actuator-repo", type=Path, help="Isaac-hydraulic-actuator checkout (default: sibling checkout)."
     )
-    parser.add_argument("--soil-backend", choices=("pbd",), default="pbd", help="Textured PBD sand solver.")
+    parser.add_argument("--soil-backend", choices=("pbd", "mpm"), default="pbd",
+                        help="pbd: textured grains near the bucket; mpm: the whole pit as a Newton MPM continuum (CUDA).")
     parser.add_argument("--sand-config", type=Path,
                         help="Soil parameters, starting terrain shapes and random ranges that replace parts of config/sand.json.")
     parser.add_argument("--sand-seed", type=int,
@@ -508,7 +509,7 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
             from scene_sand import SandController
 
             options = {"config": args.sand_config, "seed": args.sand_seed}
-            sand = SandController(stage, gamepad=args.mode == "gamepad",
+            sand = SandController(stage, gamepad=args.mode == "gamepad", backend=args.soil_backend,
                                   **{name: value for name, value in options.items() if value is not None})
             logger.info("Soil backend: %s", args.soil_backend)
             cleanup.callback(sand.close)

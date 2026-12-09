@@ -614,7 +614,7 @@ def test_paused_replay_publishes_sand_before_capture_and_refills_on_wrap(
         return True
 
     stream.update = capture
-    monkeypatch.setattr(scene_sand, "SandController", lambda stage, *, gamepad: sand)
+    monkeypatch.setattr(scene_sand, "SandController", lambda stage, *, gamepad, backend: sand)
     depth = Mock(return_value=mapping)
     monkeypatch.setattr(depth_mapping, "DepthMapping", depth)
     monkeypatch.setattr(launch_3dgs, "start_ros", lambda *args: stream)

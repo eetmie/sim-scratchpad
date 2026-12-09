@@ -21,92 +21,9 @@ from scipy.spatial.transform import Rotation, Slerp
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from soil_mpm import bucket_plates, keep_in_kernel  # noqa: E402
+
 FRAME = 0.03
-
-
-def bucket_plates(PLATE):
-    """Box per profile segment plus two side plates, in the bucket frame: (centre, quaternion xyzw, half extents).
-
-    PLATE is the half thickness; the plates grow outward, so the inside of the bucket stays the traced shape.
-    """
-    from soil import HALF_WIDTH, PROFILE
-
-    plates = []
-    for start, end in zip(PROFILE[:-1], PROFILE[1:]):
-        along = end - start
-        length = float(np.linalg.norm(along))
-        angle = math.atan2(along[1], along[0])
-        normal = np.array((-math.sin(angle), math.cos(angle)))
-        outward = -normal if normal @ (PROFILE.mean(0) - start) > 0 else normal
-        centre = (start + end) / 2 + PLATE * outward  # the inner face stays on the traced profile
-        plates.append(((0.0, *centre), Rotation.from_euler("x", angle).as_quat(),
-                       (HALF_WIDTH + 2 * PLATE, length / 2 + PLATE, PLATE)))
-    low, high = PROFILE.min(0), PROFILE.max(0)
-    for side in (-1, 1):
-        # shortcut: a rectangle, so it also closes the corner above the mouth; use the traced polygon for real work.
-        plates.append(((side * (HALF_WIDTH + PLATE), *(low + high) / 2), (0, 0, 0, 1), (PLATE, *(high - low) / 2)))
-    return plates
-
-
-def keep_in_kernel():
-    """Warp kernel that moves sand which was inside the bucket and slipped through its steel back to the inner face.
-
-    The steel is thinner than a grid cell, so the solver's own push-out sends a grain that got past the middle of a
-    plate out the far side. Remembering which side each grain was on is the usual cure.
-    """
-    import warp as wp
-
-    from soil import HALF_WIDTH, PROFILE
-
-    corners = len(PROFILE)
-    half_width = float(HALF_WIDTH)
-
-    @wp.func
-    def in_profile(profile: wp.array[wp.vec2], p: wp.vec2):
-        hit = int(0)
-        for k in range(corners):
-            a = wp.vec2(profile[k])
-            b = wp.vec2(profile[(k + 1) % corners])
-            if (a[1] > p[1]) != (b[1] > p[1]) and p[0] < a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]):
-                hit = 1 - hit
-        return hit
-
-    @wp.kernel
-    def keep_in(profile: wp.array[wp.vec2], centre: wp.vec2, bucket: int, body_q: wp.array[wp.transform],
-                body_qd: wp.array[wp.spatial_vector], q: wp.array[wp.vec3], qd: wp.array[wp.vec3], inside: wp.array[int]):
-        i = wp.tid()
-        pose = body_q[bucket]
-        twist = body_qd[bucket]
-        local = wp.transform_point(wp.transform_inverse(pose), q[i])
-        p = wp.vec2(local[1], local[2])
-        now = int(0)
-        if wp.abs(local[0]) <= half_width:
-            now = in_profile(profile, p)
-        if inside[i] == 1 and now == 0:
-            first = wp.vec2(profile[0])
-            last = wp.vec2(profile[corners - 1])
-            mouth = wp.vec2(-(last[1] - first[1]), last[0] - first[0])
-            # over the open mouth is a fair way out; anything else went through steel
-            if wp.dot(p - first, mouth) * wp.dot(centre - first, mouth) > 0.0:
-                x = wp.clamp(local[0], -half_width + 0.001, half_width - 0.001)
-                if in_profile(profile, p) == 0:
-                    best = float(1.0e9)
-                    foot = p
-                    for k in range(corners - 1):
-                        start = wp.vec2(profile[k])
-                        along = profile[k + 1] - start
-                        point = start + wp.clamp(wp.dot(p - start, along) / wp.dot(along, along), 0.0, 1.0) * along
-                        if wp.length(p - point) < best:
-                            best = wp.length(p - point)
-                            foot = point
-                    p = foot + 0.001 * wp.normalize(centre - foot)
-                q[i] = wp.transform_point(pose, wp.vec3(x, p[0], p[1]))
-                arm = q[i] - wp.transform_get_translation(pose)
-                qd[i] = wp.spatial_top(twist) + wp.cross(wp.spatial_bottom(twist), arm)  # ride with the steel
-                now = 1
-        inside[i] = now
-
-    return keep_in, wp.array(PROFILE, dtype=wp.vec2), wp.vec2(*map(float, PROFILE.mean(0)))
 
 
 def follow_kernel():
