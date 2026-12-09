@@ -287,6 +287,19 @@ ros2 bag record --use-sim-time -o logs/rosbags/latest \
   /fastdem/mapping/height /fastdem/mapping/image /fastdem/mapping/age
 ```
 
+### Teleop episodes for LeRobot
+
+In gamepad mode one reset is one episode. On the teleop pad, A keeps the take (its end event says
+`"success": true`) and B discards it; either resets the scene and starts the next episode. B/R in the Isaac
+window counts as a keep. Each start event carries `--task` and, from the sand config, the episode's soil
+parameters (load gains and `min_soil_speed` included) and terrain draw; pass `--sand-seed` to redraw them on every
+reset. The ros-excavator harness records and converts these sessions:
+
+```bash
+cd ~/GitHub/ros-excavator && ./record.py profiles/kaivuri_ir.json bags/session-001 --sim
+uv run bag_to_lerobot.py profiles/kaivuri_ir.json bags/session-001 --root datasets/teleop_v1
+```
+
 Use matching domain/middleware settings. Headers remain the acquisition-time authority
 even if bag receipt times differ due to scheduling. During playback stop the simulator
 and use one clock owner. If `ros2 bag play --clock` generates `/clock`, exclude recorded

@@ -307,9 +307,12 @@ def parse_arguments(argv: list[str] | None = None):
         "--actuator-repo", type=Path, help="Isaac-hydraulic-actuator checkout (default: sibling checkout)."
     )
     parser.add_argument("--soil-backend", choices=("pbd", "mpm"), default="pbd",
-                        help="pbd: textured grains near the bucket; mpm: the whole pit as a Newton MPM continuum (CUDA).")
+                        help="pbd: textured grains near the bucket; "
+                             "mpm: the whole pit as a Newton MPM continuum (CUDA).")
     parser.add_argument("--sand-config", type=Path,
                         help="Soil parameters, starting terrain shapes and random ranges that replace parts of config/sand.json.")
+    parser.add_argument("--task", default="dig sand from the pit and dump it into the container",
+                        help="Task text on each episode's start event, for the LeRobot dataset (gamepad mode).")
     parser.add_argument("--sand-seed", type=int,
                         help="Draw new terrain and soil parameters from the config's ranges on every reset.")
     load = parser.add_mutually_exclusive_group()
@@ -536,6 +539,8 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
             logger.info("D435i depth and terrain maps enabled; save directory: %s", args.depth_out.resolve())
 
         ros_frames = start_ros(args, stage, depth_mapping, replay, app)
+        if ros_frames is not None and not replay:
+            ros_frames.bridge.task = args.task
         if ros_frames:
             cleanup.callback(ros_frames.close)
         if args.mode == "gamepad":
@@ -561,6 +566,7 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
         timeline = omni.timeline.get_timeline_interface() if sand is not None or ros_frames is not None else None
         previous_motion_time = None
         frame = 0
+        episode = 0  # gamepad mode: one per reset; replay numbers its loops instead
         replay_started, previous_loop, replay_ops = time.monotonic(), 0, {}
         while app.is_running() and (not args.frames or frame < args.frames):
             frame_started = time.perf_counter()
@@ -571,6 +577,13 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
             pose_reset = False
             if worker is not None:
                 command, pose_reset = command_source() if command_source is not None else (None, False)
+                requested = ros_frames.bridge.next_episode_request() if ros_frames is not None else None
+                if requested or pose_reset:  # the operator's keep/discard, or B/R in the Isaac window (a keep)
+                    pose_reset = True
+                    episode += 1
+                    logger.info("Episode %d starts (the last one: %s)", episode, requested or "keep")
+                    if ros_frames is not None:
+                        ros_frames.bridge.event_info["end"] = {"success": requested != "discard"}
                 position, motion_time = worker.sample_timed(command, pose_reset)
                 if articulation is None:
                     joints.apply(position)
@@ -601,6 +614,9 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
             if sand is not None:
                 if pose_reset or previous_motion_time is None:
                     sand.reset()
+                    if ros_frames is not None and not replay:  # the next start event records this episode's sand
+                        ros_frames.bridge.event_info["start"] = {"soil": dict(sand.parameters),
+                                                                 "terrain": sand.sampled.get("terrain")}
                     if args.sand_seed is not None:
                         logger.info("Random sand: %s", json.dumps(sand.sampled))
                 elif motion_time > previous_motion_time:
@@ -618,7 +634,7 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
             # A depth capture already pumps Kit and renders through Replicator.
             # Service the ordinary viewport only when no capture was due.
             if stream:
-                captured = stream.update(loop if replay else 0, replay[index]["timestamp_ns"] if replay else None)
+                captured = stream.update(loop if replay else episode, replay[index]["timestamp_ns"] if replay else None)
             else:
                 captured = depth_mapping is not None and depth_mapping.update()
             if not captured:

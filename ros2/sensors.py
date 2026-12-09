@@ -62,6 +62,8 @@ LIDARS = [
 # [slew, lift, tilt, scoop], normalized valve demand in [-1, 1]; a stream older than 150 ms means stop.
 COMMAND_TOPIC = "/excavator/command"
 COMMAND_TIMEOUT_S = 0.15
+# Operator episode control: std_msgs/String "keep" (end the episode as a success) or "discard"; either starts the next.
+EPISODE_REQUEST_TOPIC = "/excavator/episode_request"
 COMMAND_JOINTS = ("revolute_carriage", "revolute_lift", "revolute_tilt", "revolute_tool")  # URDF names of AXES
 # URDF joint direction of +command: the robot's native_angle_sign (positive demand raises the normalized angle).
 # shortcut: the robot's command signs are not commissioned yet; flip here if a real axis turns out reversed.

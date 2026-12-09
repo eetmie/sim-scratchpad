@@ -4,6 +4,7 @@ The caller supplies arrays, poses, and acquisition timestamps. Depth and IR are 
 Only standard ROS messages are required, including the FastDEM map's PointCloud2 view.
 """
 
+import collections
 import json
 import math
 import threading
@@ -11,7 +12,7 @@ import time
 
 import numpy as np
 from ros2.map_contract import FRONT_FRAME, SURROUND_FRAME, depth_millimetres, grid_points, height_image, height_metres
-from ros2.sensors import COMMAND_SIGN, COMMAND_TIMEOUT_S, COMMAND_TOPIC
+from ros2.sensors import COMMAND_SIGN, COMMAND_TIMEOUT_S, COMMAND_TOPIC, EPISODE_REQUEST_TOPIC
 from scipy.spatial.transform import Rotation
 
 
@@ -60,6 +61,10 @@ class ViewerRosBridge:
         self.last_cloud_ns = None
         self.last_stamp_ns = None
         self.episode = None
+        self.task = "calibrated_scene_replay"
+        # Extra fields for the next start and end events; an episode only ends as a success when told so.
+        self.event_info = {"start": {}, "end": {"success": False}}
+        self.episode_requests = collections.deque()
         self.clock_mode = clock_mode
 
         def publisher(key, message, topic, qos=1):
@@ -144,11 +149,12 @@ class ViewerRosBridge:
 
     def start_teleop(self):
         from rclpy.qos import QoSProfile, ReliabilityPolicy
-        from std_msgs.msg import Float32MultiArray
+        from std_msgs.msg import Float32MultiArray, String
 
         self.received_valves = (-math.inf, (0.0,) * 4)
         qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         self.node.create_subscription(Float32MultiArray, COMMAND_TOPIC, self.receive_valves, qos)
+        self.node.create_subscription(String, EPISODE_REQUEST_TOPIC, self.receive_episode_request, 10)
         self.spin_thread = threading.Thread(target=self.executor.spin, name="ros-teleop", daemon=True)
         self.spin_thread.start()
         return self.valves
@@ -158,6 +164,14 @@ class ViewerRosBridge:
         if len(values) == 4 and all(math.isfinite(v) and abs(v) <= 1 for v in values):
             # Replace stamp and payload together for the hydraulic worker.
             self.received_valves = time.monotonic(), tuple(v * sign for v, sign in zip(values, COMMAND_SIGN))
+
+    def receive_episode_request(self, msg):
+        if msg.data in ("keep", "discard"):
+            self.episode_requests.append(msg.data)
+
+    def next_episode_request(self):
+        """The oldest unhandled "keep" or "discard" from the operator, or None."""
+        return self.episode_requests.popleft() if self.episode_requests else None
 
     def valves(self):
         stamp, command = self.received_valves
@@ -198,9 +212,12 @@ class ViewerRosBridge:
             "episode": episode,
             "time_s": stamp_ns * 1e-9,
             "clock_mode": self.clock_mode,
-            "task": "calibrated_scene_replay",
+            "task": self.task,
+            **self.event_info[event],
         }
         self.publishers["episode"].publish(self.types["String"](data=json.dumps(payload)))
+        if event == "end":
+            self.event_info["end"] = {"success": False}
 
     def publish(self, arrays, state, *, stamp_ns, episode=0, source_ns=None):
         self.publish_exposure(arrays, state, stamp_ns=stamp_ns, episode=episode, source_ns=source_ns)
