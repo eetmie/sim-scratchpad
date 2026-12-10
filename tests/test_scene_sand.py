@@ -730,6 +730,19 @@ def test_sand_settings_reject_misspelled_names(tmp_path):
             load_config(path)
 
 
+def test_a_heap_rises_well_above_the_rim_near_the_pit_middle():
+    from sand_random import random_terrain, terrain_surface
+
+    half = PIT_SIZE / 2
+    ranges = {"heaps": [1, 1], "heap_height": [0.12, 0.12], "heap_radius": [0.2, 0.2]}
+    terrain = random_terrain(np.random.default_rng(3), half, ranges)
+    (heap,) = terrain["shapes"]
+    assert np.all(np.abs((heap["x"], heap["y"])) <= half / 2)
+    xy = np.stack(np.meshgrid(*(np.linspace(-h, h, 101) for h in half)), axis=-1)
+    assert terrain_surface(terrain, xy, half, DEPTH, 0.005).max() > 0.1
+    assert not random_terrain(np.random.default_rng(3), half, {})["shapes"]  # no heap unless asked for
+
+
 def test_cutting_resistance_follows_depth_not_speed():
     stage, _ = scene()
     controller = SandController(stage, device="cpu")

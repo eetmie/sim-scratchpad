@@ -29,7 +29,7 @@ LOAD_GAINS = ("load_boom", "load_arm", "load_bucket")
 SOIL_PARAMETERS = ("friction", "cohesion", "repose", "settle_seconds", "settle_speed", "bulk_density",
                    "cut_resistance", "min_soil_speed", *LOAD_GAINS)
 TERRAIN_RANGES = ("level", "roughness", "roughness_scale", "tilt", "hills", "hill_height", "hill_radius",
-                  "holes", "hole_depth", "hole_radius", "elongation", "flat")
+                  "holes", "hole_depth", "hole_radius", "elongation", "flat", "heaps", "heap_height", "heap_radius")
 TERRAIN_SETTINGS = ("level", "tilt", "roughness", "roughness_scale", "seed", "shapes")
 SHAPE_SETTINGS = ("type", "x", "y", "height", "radius", "elongation", "heading_deg", "flat")
 
@@ -85,9 +85,16 @@ def random_terrain(rng, half, ranges):
                            "height": draw("hill_height" if kind == "hill" else "hole_depth"),
                            "radius": draw(f"{kind}_radius", (0.05, 0.05)), "elongation": draw("elongation", (1, 1)),
                            "heading_deg": float(rng.uniform(0, 180)), "flat": draw("flat")})
-    return {"level": draw("level"), "tilt": [tilt * np.cos(heading), tilt * np.sin(heading)],
-            "roughness": draw("roughness"), "roughness_scale": draw("roughness_scale", (0.05, 0.05)),
-            "seed": int(rng.integers(2**31)), "shapes": shapes}
+    terrain = {"level": draw("level"), "tilt": [tilt * np.cos(heading), tilt * np.sin(heading)],
+               "roughness": draw("roughness"), "roughness_scale": draw("roughness_scale", (0.05, 0.05)),
+               "seed": int(rng.integers(2**31)), "shapes": shapes}
+    # A heap is one tall dumped pile, well above the rim, near the middle so it has to be dug from the top down.
+    for _ in range(int(rng.integers(ranges["heaps"][0], ranges["heaps"][1] + 1) if "heaps" in ranges else 0)):
+        x, y = rng.uniform(-np.asarray(half) / 2, np.asarray(half) / 2)
+        shapes.append({"type": "hill", "x": float(x), "y": float(y), "height": draw("heap_height"),
+                       "radius": draw("heap_radius", (0.2, 0.2)), "elongation": float(rng.uniform(1, 1.5)),
+                       "heading_deg": float(rng.uniform(0, 180)), "flat": float(rng.uniform(0, 0.3))})
+    return terrain
 
 
 def terrain_surface(terrain, xy, half, depth, cell):

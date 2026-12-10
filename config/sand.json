@@ -37,7 +37,10 @@
       "hole_depth": [0.02, 0.06],
       "hole_radius": [0.05, 0.14],
       "elongation": [1.0, 3.5],
-      "flat": [0.0, 0.6]
+      "flat": [0.0, 0.6],
+      "heaps": [0, 1],
+      "heap_height": [0.08, 0.16],
+      "heap_radius": [0.15, 0.25]
     }
   }
 }
