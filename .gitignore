@@ -6,7 +6,6 @@ logs/*
 .pytest_cache/
 .ruff_cache/
 *.log
-sensor_demo/runs/
 assets/simready/.cache/
 backups/
 imgui.ini
