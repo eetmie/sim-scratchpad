@@ -475,7 +475,7 @@ class DigExpert:
             path += [a + (b - a) * k / steps for k in range(steps)]
             # Travel over the sand must stay above it; the raise lifts out of wherever the arm stood.
             travel += [name in ("swing back", "reach", "approach") and k > 0 for k in range(steps)]
-            leaving += [name == "raise"] * steps  # rising away from where the last cycle ended, near what it poured into
+            leaving += [name == "raise"] * steps  # rising from where the last cycle poured
         path.append(poses[-1][1])
         travel.append(False)
         leaving.append(False)
