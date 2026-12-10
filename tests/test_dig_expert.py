@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from dig_expert import SCOOP_LENGTH, dig_sites
+from dig_expert import SCOOP_LENGTH, WALL_CLEARANCE, dig_sites, near_walls
 from hydraulic_motion import SteppedWorker
 from scene_sand import DEPTH, PIT_SIZE, local_xy, rim_height
 
@@ -50,3 +50,26 @@ def test_the_fullest_swath_is_first_and_every_swath_stays_inside_the_pit():
         ends = np.array([(far - travel) * np.array((math.cos(azimuth), math.sin(azimuth)))
                          for travel in (0, SCOOP_LENGTH)])
         assert np.all(np.abs(local_xy(ends)) < PIT_SIZE / 2)
+
+
+def test_low_points_keep_clear_of_the_walls_but_may_touch_the_floor():
+    from basin_contact import _INNER, _OUTER
+
+    wall = _INNER[0]
+    assert not near_walls(np.array([[0.0, 0.0, -DEPTH]]))  # on the pit floor
+    assert near_walls(np.array([[wall - WALL_CLEARANCE / 2, 0.0, -0.03]]))  # beside the wall, below the rim
+    assert near_walls(np.array([[wall + 0.005, 0.0, WALL_CLEARANCE / 2]]))  # just above the rim
+    assert not near_walls(np.array([[wall, 0.0, 2 * WALL_CLEARANCE]]))  # well above the rim
+    assert not near_walls(np.array([[_OUTER[0] + 2 * WALL_CLEARANCE, 0.0, -0.03]]))  # outside the box
+
+
+def test_valves_ramp_from_dead_zone_instead_of_jumping():
+    from dig_expert import DEAD_VALVE, VALVE_RISE, AutoDig
+
+    plan = AutoDig.__new__(AutoDig)
+    plan._valves = np.zeros(4)
+    first = plan._smooth(np.array((0.5, 0.7, -0.7, 0.0)), 1)
+    assert np.allclose(first, (VALVE_RISE, DEAD_VALVE + VALVE_RISE, -DEAD_VALVE - VALVE_RISE, 0.0))
+    for _ in range(100):
+        last = plan._smooth(np.array((0.5, 0.7, -0.7, 0.0)), 1)
+    assert np.allclose(last, (0.5, 0.7, -0.7, 0.0))

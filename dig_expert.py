@@ -27,12 +27,31 @@ POUR_BEYOND = 0.08
 # [10 ms ticks] open the raise valve from its dead zone, wider each tick, until the bucket moves again;
 # at most this much raise per cycle [rad].
 RELIEF_AFTER, RELIEF_RAMP, RELIEF_VALVE, RELIEF_MAX = 50, 0.004, 0.6, math.radians(6)
+# Pour no further than this from the slew axis [m]: at 0.76 the tilt joint keeps 13 degrees, at 0.78 none.
+MAX_POUR_REACH = 0.76
 SIDE_MARGIN = math.radians(2)  # a plan must also clear the pit and objects slewed this far to either side
+# Below this height over the rim, the arm keeps this far from the pit walls and the rim [m]; the floor may be touched.
+WALL_CLEARANCE = 0.03
+# Planned moves keep this far from the container, truck and other world colliders [m]: joints reach their targets at
+# different times, so the real path sags below the planned one, and 2 cm over the truck was seen touching it.
+OBJECT_CLEARANCE = 0.05
+CARRY_ABOVE = (0.06, 0.10, 0.14, 0.18)  # teeth over the pour height while carrying [m], lowest that stays clear
+# Between cycles the arm travels over the sand: teeth this far above the highest sand in the pit [m], and no
+# link point closer to the sand than SAND_CLEARANCE on the way.
+TRANSIT_ABOVE, SAND_CLEARANCE = 0.07, 0.01
+# The boom always rises at least this much first [m]: after a pour the open bucket hangs just over the container.
+RAISE_AT_LEAST = 0.06
+TRANSIT = ("raise", "swing back", "reach")
+# Valves like a careful operator's: proportional opening (gain per rad of error) up to the episode's pace, opened
+# at most VALVE_RISE and closed at most VALVE_FALL per 10 ms tick, so the stick never jumps end to end.
+VALVE_GAIN, SLEW_GAIN, VALVE_RISE, VALVE_FALL = 1.2, 1.5, 0.02, 0.06
 
 # Per-episode ranges: (low, high) drawn uniformly.
 RANGES = {
-    "machine_shift_m": (-0.02, 0.02),  # each of x and y
-    "machine_yaw_deg": (-4.0, 4.0),
+    # Away from (-) or towards (+) the pit, and sideways; the tracks stay on the robot platform and off the rim.
+    "machine_shift_x_m": (-0.10, 0.025),
+    "machine_shift_y_m": (-0.07, 0.07),
+    "machine_yaw_deg": (-6.0, 6.0),
     "container_shift_m": (-0.04, 0.04),
     "container_yaw_deg": (-15.0, 15.0),
     "light_intensity": (0.6, 1.4),  # times the authored intensity
@@ -40,7 +59,7 @@ RANGES = {
     "light_shift_m": (-0.25, 0.25),  # each axis, moves the shadows
     "command_delay_ticks": (0, 4),  # 10 ms control ticks
     "command_noise": (0.0, 0.03),  # standard deviation on open valves
-    "pace": (0.75, 1.0),  # largest valve opening
+    "pace": (0.45, 0.7),  # largest valve opening
 }
 MACHINE, CONTAINER = "/World/excavator_bucket", "/World/container"
 LIGHTS = ("/Environment/kattovalo_simple", "/Environment/kattovalo_key")
@@ -54,12 +73,13 @@ class AutoDig:
     """Follow a real scoop's teeth path below the local sand surface, then curl, lift, swing, pour and return."""
 
     def __init__(self, rig, surface=None, *, azimuth=None, far=None, reach=0.09, depth=0.06, floor_clearance=0.012,
-                 swing_deg=28.0, dump=None, pace=1.0):
+                 swing_deg=28.0, dump=None, pace=1.0, carry_above=0.06, start=None, transit=None):
         """``surface(xy)`` gives the sand height; ``depth`` is the deepest cut below it [m].
 
         The scoop starts ``far`` from the slew axis along ``azimuth`` (default: the pit centre plus ``reach``).
         ``dump`` is the container's (centre xy, top height); without it the bucket swings ``swing_deg`` and
-        opens in the air.
+        opens in the air. From joint angles ``start`` the arm first raises its boom, swings and reaches out above
+        ``transit`` (the highest sand [m]) to the dig start, so it never drags the bucket through the sand.
         """
         from scene_sand import BUCKET_PATH, CUT_EDGE, DEPTH, PIT_CENTER, rim_height
 
@@ -80,9 +100,12 @@ class AutoDig:
             return max(sand - below, self.bottom)
 
         self.entry = cut(0, 0)
+        # Over a heap, come in above its top first and then down onto the cut, rather than through its side.
+        peak = max(cut(travel, 0) for travel in np.linspace(0, SCOOP_LENGTH, 10))
+        above = [(far, peak + 0.08, 55, 0)] if peak > self.entry + 0.02 else []
         # (radius, height, bucket floor angle below horizontal [deg], swing [deg]); the teeth lead when it is steep.
         task = [
-            ("approach", [(far, self.entry + 0.08, 55, 0)]),
+            ("approach", [*above, (far, self.entry + 0.08, 55, 0)]),
             ("penetrate", [(far, self.entry + 0.02, 55, 0), (far - 0.02, cut(0.02, depth), 45, 0)]),
             ("scoop", [(far - travel, cut(travel, share * depth), angle, 0) for travel, share, angle in REAL_SCOOP]),
         ]
@@ -95,13 +118,19 @@ class AutoDig:
                 self.ik_error = max(self.ik_error, error)
                 targets.append(guess.copy())
             self.phases.append((name, targets))
+        if start is not None:  # the slew joint is unbounded: dig on the turn nearest where the arm is
+            turns = round((start[0] - self._slew0) / (2 * math.pi)) * 2 * math.pi
+            self._slew0 += turns
+            for _, targets in self.phases:
+                for target in targets:
+                    target[0] += turns
         # The rest is one joint at a time, as an operator does it: curl the bucket shut and leave it,
         # raise the boom, swing, open the bucket, and go back to the start.
         limits = rig.limits
         curl = guess.copy()
         curl[3] = min(curl[3] + math.radians(self.teeth(curl)[1] + 75), limits[3, 1])
         lift = curl.copy()
-        carry = rim + 0.20 if dump is None else dump[1] + POUR_ABOVE + 0.06
+        carry = rim + 0.20 if dump is None else dump[1] + POUR_ABOVE + carry_above
         lift[1] = least_squares(lambda boom: self.teeth(np.array((lift[0], boom[0], *lift[2:])))[0][2] - carry,
                                 lift[1], bounds=(limits[1, 0], limits[1, 1])).x[0]
         swing = lift.copy()
@@ -127,10 +156,29 @@ class AutoDig:
             clear = pour.copy()
             clear[1] = least_squares(lambda boom: self.teeth(np.array((clear[0], boom[0], *clear[2:])))[0][2] - carry,
                                      clear[1], bounds=(limits[1, 0], limits[1, 1])).x[0]
-            back = clear.copy()
-            back[0] = self._slew0
+            # No return stroke: the next cycle starts from here with its own transit over the sand.
             self.phases += [("curl", [curl]), ("lift", [lift]), ("swing", [swing]), ("carry", [over]),
-                            ("dump", [pour]), ("clear", [clear]), ("return", [back])]
+                            ("dump", [pour]), ("clear", [clear])]
+        if start is not None:
+            # One joint at a time again: boom up clear of the sand, swing to the dig heading, then reach out over
+            # the dig start; the approach then comes straight down onto the cut.
+            high = max(rim if transit is None else transit, peak) + TRANSIT_ABOVE
+            q = np.asarray(start, dtype=float).copy()
+            lead = []
+            rise = max(high, self.teeth(q)[0][2] + RAISE_AT_LEAST)
+            q[1] = least_squares(lambda boom: self.teeth(np.array((q[0], boom[0], *q[2:])))[0][2] - rise,
+                                 q[1], bounds=(limits[1, 0], limits[1, 1])).x[0]
+            lead.append(("raise", [q.copy()]))
+            if abs(q[0] - self._slew0) > math.radians(3):
+                q[0] = self._slew0
+                lead.append(("swing back", [q.copy()]))
+            hover, error = self._solve((far, high, 55, 0), q)
+            self.ik_error = max(self.ik_error, error)
+            # Reach out with the boom still up, then lower it: the boom is quicker than the arm, and lowered first
+            # it dipped the half-extended bucket into the sand on the way.
+            out = hover.copy()
+            out[1] = q[1]
+            self.phases = [*lead, ("reach", [out, hover]), *self.phases]
         q = self.phases[-1][1][-1]
         self._raise = 1.0 if self.teeth(q + (0, 0.01, 0, 0))[0][2] > self.teeth(q)[0][2] else -1.0
         self.reset()
@@ -173,6 +221,7 @@ class AutoDig:
         self._moving = np.ones(4, dtype=bool)
         self.timeouts, self.phase_ticks, self.stalls = [], {}, 0
         self.lift_offset, self.reliefs = 0.0, 0
+        self._valves = np.zeros(4)
         self._best, self._since = np.inf, 0
 
     @property
@@ -192,7 +241,7 @@ class AutoDig:
         error = target - position
         last = self.index == len(targets) - 1
         self.ticks += ticks
-        # A phase that the sand stalls is abandoned after its time budget, so a trial reports the struggle and still ends.
+        # A phase that the sand stalls is abandoned after its time budget, so a trial reports the struggle and ends.
         reached = np.abs(error).max() < 0.03
         # Progress while digging is the bucket and arm closing in; a relief raise of the boom is not progress.
         worst = np.abs(np.delete(error, 1) if digging else error).max()
@@ -216,8 +265,9 @@ class AutoDig:
         # near the target, and once a joint has arrived leave it alone until it is clearly off again;
         # a stiff gain with a tight band made the loaded bucket bounce around every target.
         self._moving = np.abs(error) > np.where(self._moving, 0.01, 0.02)
-        valves = np.where(self._moving, np.sign(error) * np.clip(DEAD_VALVE + 2.0 * np.abs(error), 0, self.pace), 0.0)
-        valves[0] = np.clip(2.0 * error[0], -self.pace, self.pace)  # the slew has no dead zone
+        valves = np.where(self._moving,
+                          np.sign(error) * np.clip(DEAD_VALVE + VALVE_GAIN * np.abs(error), 0, self.pace), 0.0)
+        valves[0] = np.clip(SLEW_GAIN * error[0], -self.pace, self.pace)  # the slew has no dead zone
         if digging and self._since > RELIEF_AFTER and self._raise * self.lift_offset < RELIEF_MAX:
             if self._since - ticks <= RELIEF_AFTER:
                 self.reliefs += 1
@@ -225,7 +275,18 @@ class AutoDig:
                                                  self._raise * self.lift_offset)
             opening = min(DEAD_VALVE + RELIEF_RAMP * (self._since - RELIEF_AFTER), RELIEF_VALVE)
             valves[1] = self._raise * opening * self.pace
-        return valves
+        return self._smooth(valves, ticks)
+
+    def _smooth(self, valves, ticks):
+        """Ramp each valve towards its demand; an arm valve opening from shut starts at its dead zone, below which
+        the joint does not move anyway."""
+        last = self._valves
+        opening = (valves * last >= 0) & (np.abs(valves) > np.abs(last))
+        step = np.where(opening, VALVE_RISE, VALVE_FALL) * max(ticks, 1)
+        start = opening & (np.abs(last) < DEAD_VALVE) & (np.arange(4) > 0)
+        last = np.where(start, np.sign(valves) * np.minimum(DEAD_VALVE, np.abs(valves)), last)
+        self._valves = last + np.clip(valves - last, -step, step)
+        return self._valves.copy()
 
 
 def container_top(stage):
@@ -238,16 +299,18 @@ def container_top(stage):
     return (low[:2] + high[:2]) / 2, float(high[2]), low[:2], high[:2]
 
 
-def dig_sites(rig, height_at, *, margin=0.03):
+def dig_sites(rig, height_at, *, margin=0.07):
+    # margin: WALL_CLEARANCE, plus the bucket's 1 cm beyond BUCKET_HALF_WIDTH and SIDE_MARGIN's 2.5 cm at full reach,
+    # so the plan check does not have to reject the swaths along the walls one by one.
     """Candidate scoops (azimuth, start radius, sand above the floor along the swath [m]), fullest first."""
     from scene_sand import DEPTH, PIT_SIZE, local_xy, rim_height
 
     base = rig.base[:3, 3]
     sites = []
-    for azimuth in np.radians(np.arange(-25.0, 35.1, 2.5)):
+    for azimuth in np.radians(np.arange(-40.0, 45.1, 2.5)):
         heading = np.array((math.cos(azimuth), math.sin(azimuth)))
         side = np.array((-heading[1], heading[0]))
-        for far in np.arange(0.56, 0.741, 0.02):
+        for far in np.arange(0.40, 0.901, 0.02):  # wide enough for every machine placement; IK drops the rest
             along = far - np.linspace(0, SCOOP_LENGTH, 10)
             points = (base[:2] + along[:, None, None] * heading + np.linspace(-1, 1, 3)[None, :, None]
                       * BUCKET_HALF_WIDTH * side).reshape(-1, 2)
@@ -256,6 +319,17 @@ def dig_sites(rig, height_at, *, margin=0.03):
             sand = np.mean(height_at(points) - (rim_height(points) - DEPTH))
             sites.append((float(azimuth), float(far), float(sand)))
     return sorted(sites, key=lambda site: -site[2])
+
+
+def near_walls(points, clearance=WALL_CLEARANCE):
+    """Whether any link point (pit-local x, y, height over the rim) [m] low enough to meet the basin is within
+    ``clearance`` of its walls or rim; points deep inside, on the floor or well outside are fine."""
+    from basin_contact import _INNER, _OUTER
+
+    side = np.abs(points[:, :2])
+    inside = np.all(side < _INNER - clearance, axis=1)
+    outside = np.any(side > _OUTER + clearance, axis=1)
+    return bool(np.any((points[:, 2] < clearance) & ~inside & ~outside))
 
 
 class DigExpert:
@@ -298,14 +372,25 @@ class DigExpert:
         draw = {name: self.rng.uniform(low, high) for name, (low, high) in RANGES.items()}
         draw["command_delay_ticks"] = int(self.rng.integers(RANGES["command_delay_ticks"][0],
                                                             RANGES["command_delay_ticks"][1] + 1))
-        machine = (*self.rng.uniform(*RANGES["machine_shift_m"], 2), 0.0)
-        container = (*self.rng.uniform(*RANGES["container_shift_m"], 2), 0.0)
-        self._place(MACHINE, machine, draw["machine_yaw_deg"])
-        self._place(CONTAINER, container, draw["container_yaw_deg"])
+        # Each range alone is reachable, but a machine moved back and away with the container pushed out is not:
+        # draw the two placements again until the pour is within the arm's comfortable reach.
+        for _ in range(100):
+            machine = (draw["machine_shift_x_m"], draw["machine_shift_y_m"], 0.0)
+            container = (*self.rng.uniform(*RANGES["container_shift_m"], 2), 0.0)
+            self._place(MACHINE, machine, draw["machine_yaw_deg"])
+            self._place(CONTAINER, container, draw["container_yaw_deg"])
+            self.rig.refresh_base()
+            if np.hypot(*(container_top(self.stage)[0] - self.rig.base[:2, 3])) + POUR_BEYOND <= MAX_POUR_REACH:
+                break
+            for name in ("machine_shift_x_m", "machine_shift_y_m", "machine_yaw_deg", "container_yaw_deg"):
+                draw[name] = self.rng.uniform(*RANGES[name])
+        else:
+            raise RuntimeError("No machine and container placement puts the container within reach")
         lights = {}
         for path in LIGHTS:
             shift = self.rng.uniform(*RANGES["light_shift_m"], 3)
-            scale, kelvin = self.rng.uniform(*RANGES["light_intensity"]), self.rng.uniform(*RANGES["light_temperature_k"])
+            scale = self.rng.uniform(*RANGES["light_intensity"])
+            kelvin = self.rng.uniform(*RANGES["light_temperature_k"])
             self._place(path, shift, 0.0)
             prim = self.stage.GetPrimAtPath(path)
             prim.GetAttribute("inputs:intensity").Set(self.intensity[path] * scale)
@@ -349,6 +434,11 @@ class DigExpert:
             index = np.clip(((np.asarray(xy) - soil.origin) / soil.cfg.cell).astype(int), 0, soil.n - 1)
             return height[index[..., 1], index[..., 0]]
 
+        from scene_sand import PIT_SIZE, local_xy
+
+        pit = np.all(np.abs(local_xy(np.stack((soil.cx, soil.cy), axis=-1))) < PIT_SIZE / 2, axis=-1)
+        transit = float(height[pit].max())
+        start = self.worker.motion.position.copy()
         centre, top, *_ = container_top(self.stage)
         sites = dig_sites(self.rig, height_at)
         # Some variety: one of the fullest few swaths, not always the fullest; then the rest, fullest first.
@@ -356,33 +446,55 @@ class DigExpert:
         fallback = None
         for index in order:
             azimuth, far, _ = sites[index]
-            plan = AutoDig(self.rig, height_at, azimuth=azimuth, far=far, dump=(centre, top), pace=self.pace)
-            if plan.ik_error >= 0.01:
-                continue
-            if self._collision_free(plan):
-                return plan
-            fallback = fallback or plan
+            for carry_above in CARRY_ABOVE:
+                plan = AutoDig(self.rig, height_at, azimuth=azimuth, far=far, dump=(centre, top), pace=self.pace,
+                               carry_above=carry_above, start=start, transit=transit)
+                if plan.ik_error >= 0.01:
+                    break
+                if self._collision_free(plan, height_at):
+                    return plan
+                fallback = fallback or plan
         if fallback is None:
             raise RuntimeError("No reachable dig site in the pit")
         self.unclear_plans += 1
         return fallback
 
-    def _collision_free(self, plan):
+    def _collision_free(self, plan, height_at=None):
         """Whether every planned move, also slewed SIDE_MARGIN either way, clears the pit's rim and floor and the
-        world's collision meshes (truck, container, ...): the same hard stops the machine meets."""
+        world's collision meshes (truck, container, ...), the same hard stops the machine meets, and keeps
+        WALL_CLEARANCE from the pit walls and OBJECT_CLEARANCE from the world's colliders."""
         contact = self.worker.motion.contact
         if contact is None:
             return True
-        poses = [self.worker.motion.position.copy(), *(q for _, targets in plan.phases for q in targets)]
-        path = []
-        for a, b in zip(poses, poses[1:]):  # in steps of about a tick's travel: limit pads a step by its length
+        poses = [("start", self.worker.motion.position.copy()),
+                 *((name, q) for name, targets in plan.phases for q in targets)]
+        path, travel, leaving = [], [], []
+        # In steps of about a tick's travel: limit pads a step by its length.
+        for (_, a), (name, b) in zip(poses, poses[1:]):
             steps = max(1, math.ceil(np.abs(b - a).sum() / 0.02))
             path += [a + (b - a) * k / steps for k in range(steps)]
-        path.append(poses[-1])
+            # Travel over the sand must stay above it; the raise lifts out of wherever the arm stood.
+            travel += [name in ("swing back", "reach", "approach") and k > 0 for k in range(steps)]
+            leaving += [name == "raise"] * steps  # rising away from where the last cycle ended, near what it poured into
+        path.append(poses[-1][1])
+        travel.append(False)
+        leaving.append(False)
+        if height_at is not None:
+            for q, over in zip(path, travel):
+                if over and any(np.any(world[:, 2] < height_at(world[:, :2]) + SAND_CLEARANCE)
+                                for world, _ in contact._points(q).values()):
+                    return False
         for side in (0.0, -SIDE_MARGIN, SIDE_MARGIN):
             shifted = [q + (side, 0, 0, 0) for q in path]
             if any(not np.allclose(contact.limit(a, b), b) for a, b in zip(shifted, shifted[1:])):
                 return False
+            for q, rising in zip(shifted, leaving):
+                if rising:
+                    continue
+                points = contact._points(q).values()
+                if any(near_walls(basin) or contact.obstacles.hits(world, world, OBJECT_CLEARANCE)
+                       for world, basin in points):
+                    return False
         return True
 
     def __call__(self):
@@ -409,7 +521,9 @@ class DigExpert:
         poured = self.container_ml() - self.start_ml
         self.result = {"container_ml": round(poured, 1), "timeouts": self.timeouts, "stalls": self.stalls,
                        "boom_reliefs": self.reliefs, "unclear_plans": self.unclear_plans}
-        self.requests.append("keep" if poured > 50.0 * self.cycles and not self.timeouts else "discard")
+        # A cycle with no clear plan may have scraped a wall, so its episode is not kept either.
+        clean = not self.timeouts and not self.unclear_plans
+        self.requests.append("keep" if poured > 50.0 * self.cycles and clean else "discard")
         self.cycle, self.timeouts, self.stalls, self.reliefs, self.unclear_plans = 0, [], 0, 0, 0
         self.waiting = True
         self.randomize()
