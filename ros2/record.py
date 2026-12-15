@@ -17,7 +17,8 @@ import os
 def command(profile, out, sim=False, extra=()):
     topics = [profile["episode_topic"], *(f["topic"] for f in profile["features"].values()), *profile["also_record"]]
     topics = list(dict.fromkeys(topics))
-    return ["ros2", "bag", "record", "-s", "mcap", "-o", out, *(["--use-sim-time"] if sim else []), "--topics", *topics, *extra]
+    clock = ["--use-sim-time"] if sim else []
+    return ["ros2", "bag", "record", "-s", "mcap", "-o", out, *clock, "--topics", *topics, *extra]
 
 
 if __name__ == "__main__":
