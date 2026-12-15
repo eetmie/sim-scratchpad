@@ -16,7 +16,7 @@ VOXEL = 0.015  # 10 mm ran at 0.4x real time on an RTX 5070 laptop; 15 mm at 1.7
 SUBSTEP = 0.0075  # halving the substeps of a 30 ms frame halved the bucket force in the probe
 PER_VOXEL = 2  # particles per voxel edge
 ITERATIONS = 50  # rheology solver iterations per substep
-MAX_CELLS = 80000  # fixed grid budget; a CUDA graph needs a fixed grid
+MAX_CELLS = 20000  # sparse grid budget at 15 mm; every reserved cell costs time, and a flat pit fills about 8000
 PLATE = 0.004  # bucket plate half thickness [m]
 STILL_POSE = 1e-4  # bucket pose change [m, quaternion] below which the bucket counts as still
 REST_SPEED = 0.01  # [m/s] the sand counts as resting when no particle moves faster
@@ -254,8 +254,9 @@ class MpmSoil(Soil):
         config.voxel_size = self.voxel
         config.max_iterations = ITERATIONS
         config.tolerance = 1.0e-4
-        config.grid_type = "fixed"
-        config.max_active_cell_count = MAX_CELLS
+        # A fixed grid spans only the initial fill: sand lifted out of it lost its collisions and went to NaN.
+        config.grid_type = "sparse"
+        config.max_active_cell_count = round(MAX_CELLS * (VOXEL / self.voxel) ** 3)
         self.solver = SolverImplicitMPM(self.model, config)
         self.state = self.model.state()
         self.bucket_collider = int(np.flatnonzero(self.solver.collider_body_index.numpy() == self.bucket_body)[0])
@@ -321,6 +322,7 @@ class MpmSoil(Soil):
         if not self._pending:
             return
         before = self._points
+        self.solver.check_sparse_grid_rebuild_status()  # raises if the sand outgrew MAX_CELLS
         self._points = self.state.particle_q.numpy()
         skin(self, self._points, self.spacing)
         # particle_qd keeps stale values on settled particles, so measure how far they actually moved
