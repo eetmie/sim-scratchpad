@@ -218,3 +218,15 @@ def test_lerobot_frames_pair_each_image_with_the_next_command_and_their_own_epis
         for i, _, state, action in frames:
             np.testing.assert_allclose(state, i + np.array((0.3, 0.2, 0.1, 0.0)), rtol=1e-6)
             np.testing.assert_allclose(action, 0.1 * (i + 1) * np.array((1, -1, 0, 0)), rtol=1e-6)
+
+
+def test_a_recording_killed_before_its_video_reached_the_disk_reads_as_empty(tmp_path, capsys):
+    log = RawLog(tmp_path, PROFILE, clock_mode="fixed", maps="online", ir="av1")
+    state = {"transforms": [], "joints": {}, "images": {"cabin": (np.zeros((120, 160), np.uint8), INTRINSICS)}}
+    arrays = {"capture_host_unix_ns": np.array(1), "capture_host_monotonic_ns": np.array(1)}
+    log.publish_exposure(arrays, state, stamp_ns=1_000_000_000, episode=0, source_ns=None)
+    log.close()
+    (tmp_path / "ir_cabin.mkv").write_bytes(b"")
+    for decode in (True, False):
+        assert [kind for kind, *_ in read_records(tmp_path / "frames.raw", decode=decode)] == ["episode", "layout"]
+        assert "ends before its poses" in capsys.readouterr().out

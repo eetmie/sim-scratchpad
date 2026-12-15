@@ -13,6 +13,7 @@ seconds of images its encoder still held.
 """
 
 import collections
+import contextlib
 import copy
 import json
 import os
@@ -60,22 +61,28 @@ class VideoWriter:
         self.container.close()
 
 
-def read_packets(path):
-    """The encoded images of a video; each packet decodes to exactly one image, in order."""
+def _open_video(path):
+    """The video, or an empty context if its recorder was killed before anything reached the disk."""
     import av
 
-    with av.open(str(path)) as container:
-        for packet in container.demux(video=0):
+    try:
+        return av.open(str(path))
+    except av.error.InvalidDataError:
+        return contextlib.nullcontext()
+
+
+def read_packets(path):
+    """The encoded images of a video; each packet decodes to exactly one image, in order."""
+    with _open_video(path) as container:
+        for packet in container.demux(video=0) if container else ():
             if packet.size:
                 yield bytes(packet)
 
 
 def read_video(path):
     """Grey images of a video from here or from the robot's pack_ir.py, whose luma does span 16-235."""
-    import av
-
-    with av.open(str(path)) as container:
-        for frame in container.decode(video=0):
+    with _open_video(path) as container:
+        for frame in container.decode(video=0) if container else ():
             yield frame.to_ndarray(format="gray")  # honours the range the file states
 
 
