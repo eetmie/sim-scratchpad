@@ -1,6 +1,7 @@
 """Capture monochrome reference frames from the excavator USD cameras in Isaac Sim."""
 
 import argparse
+import functools
 import json
 import traceback
 from pathlib import Path
@@ -20,14 +21,26 @@ def ir_image(rgba, info, *, allow_flat=False):
     if info["image_rotation_deg"] == 180:
         gray = cv2.rotate(gray, cv2.ROTATE_180)
     if response := info.get("luma_response"):
-        floor, gain, gamma, dx, dy, radial = response
-        height, width = gray.shape
-        x = np.linspace(-1, 1, width, dtype=np.float32)
-        y = np.linspace(-1, 1, height, dtype=np.float32)
-        shading = np.exp(dy * y + radial * y**2)[:, None] * np.exp(gain + dx * x + radial * x**2)
-        lut = np.linspace(0, 1, 256, dtype=np.float32) ** gamma
-        gray = np.rint(255 * np.clip(floor + shading * lut[gray], 0, 1)).astype(np.uint8)
+        shading, lut = _luma_response(tuple(response), gray.shape)
+        value = cv2.LUT(gray, lut)  # in place from here on: this runs for every published image
+        value *= shading
+        value += response[0]
+        np.clip(value, 0, 1, out=value)
+        value *= 255
+        gray = np.rint(value, out=value).astype(np.uint8)
     return gray
+
+
+@functools.lru_cache(maxsize=8)
+def _luma_response(response, shape):
+    import numpy as np
+
+    _, gain, gamma, dx, dy, radial = response
+    height, width = shape
+    x = np.linspace(-1, 1, width, dtype=np.float32)
+    y = np.linspace(-1, 1, height, dtype=np.float32)
+    shading = np.exp(dy * y + radial * y**2)[:, None] * np.exp(gain + dx * x + radial * x**2)
+    return shading, np.linspace(0, 1, 256, dtype=np.float32) ** gamma
 
 
 def main() -> None:

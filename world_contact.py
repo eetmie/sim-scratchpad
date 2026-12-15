@@ -11,6 +11,7 @@ COLLISION_SCOPE = "/Environment/collisions"
 # Objects on the floor that the arm and the sand collide with. Unlike the scope they may move between episodes,
 # so the sand reads their pose at every reset.
 OBJECTS = ("/World/container",)
+BLOCK = 64  # triangles per box in the first collision check
 
 
 def _triangles(prim):
@@ -104,7 +105,10 @@ class WorldColliders:
         triangles = np.concatenate((self.ground, objects[~flat]))
         normals = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
         lengths = np.linalg.norm(normals, axis=1)
-        valid = lengths > 1e-12
+        valid = np.flatnonzero(lengths > 1e-12)
+        # Neighbours in space share a block, so a link far from the container skips its 11,000 triangles at once.
+        cell = np.floor(triangles[valid].mean(axis=1) / 0.05)
+        valid = valid[np.lexsort(cell.T)]
         self.triangles = triangles[valid]
         self.normals = normals[valid] / lengths[valid, None]
         edges = np.roll(self.triangles, -1, axis=1) - self.triangles
@@ -112,13 +116,23 @@ class WorldColliders:
         self.outward /= np.linalg.norm(self.outward, axis=2, keepdims=True)
         self.lo = self.triangles.min(axis=1)
         self.hi = self.triangles.max(axis=1)
+        starts = np.arange(0, len(valid), BLOCK)
+        if len(starts):
+            self.block_lo = np.minimum.reduceat(self.lo, starts)
+            self.block_hi = np.maximum.reduceat(self.hi, starts)
+            # the last block repeats its final triangle
+            self.members = np.minimum(starts[:, None] + np.arange(BLOCK), len(valid) - 1)
 
     def hits(self, before, after, bow):
         if not len(self.triangles):
             return False
         lo = np.minimum(before.min(axis=0), after.min(axis=0)) - bow
         hi = np.maximum(before.max(axis=0), after.max(axis=0)) + bow
-        candidates = np.flatnonzero(((self.lo <= hi) & (self.hi >= lo)).all(axis=1))
+        blocks = ((self.block_lo <= hi) & (self.block_hi >= lo)).all(axis=1)
+        if not blocks.any():
+            return False
+        candidates = self.members[blocks].ravel()
+        candidates = candidates[((self.lo[candidates] <= hi) & (self.hi[candidates] >= lo)).all(axis=1)]
         if not len(candidates):
             return False
         triangles = self.triangles[candidates]

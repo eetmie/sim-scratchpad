@@ -41,7 +41,9 @@ def _hits_basin(before, after, edges, bow):
 
 class BasinContact:
     def __init__(self, rig):
+        self.rig = rig
         self.fk = rig.world_transforms
+        self.recent = []  # the last poses' points: a tick starts where the previous one ended
         self.obstacles = WorldColliders(rig.stage)
         cache = UsdGeom.XformCache()
         self.links = {}
@@ -59,6 +61,15 @@ class BasinContact:
             self.links[path] = points[vertices], np.unique(np.sort(edges, axis=1), axis=0)
 
     def _points(self, position):
+        base = getattr(self.rig, "base", None)  # replaced when the machine itself moves
+        for known, at, points in self.recent:
+            if at is base and np.array_equal(known, position):
+                return points
+        points = self._transform(position)
+        self.recent = [(np.array(position), base, points), *self.recent[:3]]
+        return points
+
+    def _transform(self, position):
         world = self.fk(position)
         result = {}
         for path, (points, _) in self.links.items():
