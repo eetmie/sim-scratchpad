@@ -1,0 +1,53 @@
+{
+  "machine": "kaivuri",
+  "note": "sim-scratchpad's RViz soil demo (launch_3dgs.py --ros-cameras): both 224x168 mono8 IR cameras, the front and surround height map images, raw joint angles [rad] and the valve command. Compact: no point clouds or raw depth.",
+  "fps": 30,
+  "episode_topic": "/excavator/episode",
+  "command_timeout_s": 0.15,
+  "features": {
+    "observation.images.cabin": {
+      "topic": "/excavator/cameras/cabin/image_raw"
+    },
+    "observation.images.arm": {
+      "topic": "/excavator/cameras/arm/image_raw"
+    },
+    "observation.images.heightmap": {
+      "topic": "/excavator/heightmap/image"
+    },
+    "observation.images.surround": {
+      "topic": "/fastdem/mapping/image"
+    },
+    "observation.state": {
+      "topic": "/joint_states",
+      "joints": [
+        "revolute_carriage",
+        "revolute_lift",
+        "revolute_tilt",
+        "revolute_tool"
+      ],
+      "names": [
+        "slew",
+        "lift",
+        "tilt",
+        "scoop"
+      ]
+    },
+    "action": {
+      "topic": "/excavator/command",
+      "names": [
+        "slew",
+        "lift",
+        "tilt",
+        "scoop"
+      ]
+    }
+  },
+  "also_record": [
+    "/clock",
+    "/tf",
+    "/tf_static",
+    "/excavator/episode_request",
+    "/excavator/heightmap",
+    "/fastdem/mapping/height"
+  ]
+}

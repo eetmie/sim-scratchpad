@@ -75,19 +75,19 @@ stick for boom up and arm in. An episode is kept when every cycle had a clear pl
 out and sand reached the container.
 
 ```bash
-ros2/collect.sh ~/GitHub/ros-excavator/bags/sand-001 --episodes 20   # recorder + headless sim; --expert N cycles (default 10)
-cd ~/GitHub/ros-excavator && uv run bag_to_lerobot.py profiles/kaivuri_ir.json bags/sand-001 --root datasets/sand_v1
+ros2/collect.sh logs/bags/sand-001 --episodes 20   # recorder + headless sim; --expert N cycles (default 10)
 ```
 
-The sim runs on a fixed 30 Hz clock however slowly it renders, so the dataset has a steady frame rate. The bag records
+`ros2/record.py` records every topic `ros2/kaivuri_ir.json` names into one MCAP bag per session; bags stay in the
+ignored `logs/`. The sim runs on a fixed 30 Hz clock however slowly it renders, so the dataset has a steady frame rate. The bag records
 anything on `/excavator/command` as the action: stop teleop nodes first, or give the run its own `ROS_DOMAIN_ID`.
 
 One run keeps a single core busy and leaves the GPU mostly idle, so run several, each with its own domain and bag. An 8 GB
 GPU runs 3 at once (about 2 GB of VRAM and 7-11 GB of RAM each), for about 2.2x the throughput of one:
 
 ```bash
-for i in 1 2 3; do ROS_DOMAIN_ID=$((50+i)) ros2/collect.sh ~/GitHub/ros-excavator/bags/night-$i --episodes 45 --expert 8 \
-  > ~/GitHub/ros-excavator/bags/night-$i.sim.log 2>&1 & sleep 20; done
+for i in 1 2 3; do ROS_DOMAIN_ID=$((50+i)) ros2/collect.sh logs/bags/night-$i --episodes 45 --expert 8 \
+  > logs/bags/night-$i.sim.log 2>&1 & sleep 20; done
 ```
 
 To watch the expert without ROS, render an overview at 10x:

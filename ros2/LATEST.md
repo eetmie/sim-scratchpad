@@ -293,11 +293,10 @@ In gamepad mode one reset is one episode. On the teleop pad, A keeps the take (i
 `"success": true`) and B discards it; either resets the scene and starts the next episode. B/R in the Isaac
 window counts as a keep. Each start event carries `--task` and, from the sand config, the episode's soil
 parameters (load gains and `min_soil_speed` included) and terrain draw; pass `--sand-seed` to redraw them on every
-reset. The ros-excavator harness records and converts these sessions:
+reset. Record these sessions with system ROS sourced:
 
 ```bash
-cd ~/GitHub/ros-excavator && ./record.py profiles/kaivuri_ir.json bags/session-001 --sim
-uv run bag_to_lerobot.py profiles/kaivuri_ir.json bags/session-001 --root datasets/teleop_v1
+ros2/record.py ros2/kaivuri_ir.json logs/bags/session-001 --sim
 ```
 
 Use matching domain/middleware settings. Headers remain the acquisition-time authority
