@@ -83,7 +83,7 @@ def scene():
     UsdGeom.Xform.Define(stage, "/World")
     UsdGeom.Xform.Define(stage, "/Environment")
     bucket = UsdGeom.Xform.Define(stage, BUCKET_PATH)
-    bucket.AddTranslateOp().Set((0.52, 0.06, 0.01))
+    bucket.AddTranslateOp().Set((0.52, 0.06, float(rim_height(PIT_CENTER)) + 0.051))
     build(stage, "./sand_color.png")
     return stage, bucket
 

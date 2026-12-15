@@ -16,15 +16,17 @@ BUCKET_PATH = "/World/excavator_bucket/bucket"
 PIT_CENTER = np.array((0.5167369417714368, 0.056699967024014))
 PIT_SIZE = np.array((0.5344393589769836, 0.6302390215610124))
 PIT_YAW_DEG = -0.22269140437795298
-RIM_PLANE = np.array((-0.018406044150753337, -0.01904001697741707, -0.030295659283885567))
-# Measured from the surrounding carpet Gaussians, with 1.55 mm RMS residual.
-ROOM_FLOOR_PLANE = np.array((-0.037432980162641516, -0.014878385337558447, -0.08865694398865069))
+# Slopes and height [m] of the frame and the carpet, level since tools/level_room.py. The scan agrees within 4 mm.
+RIM_PLANE = np.array((0.0, 0.0, -0.0116864))
+ROOM_FLOOR_PLANE = np.array((0.0, 0.0, -0.0796436))
 MAT_BOUNDS = np.array(((-0.35, -0.80), (1.10, 0.92)))
 MAT_THICKNESS = 0.02
 DEPTH = 0.073
 RIM_WIDTH = 0.010  # Wooden border in the scan fit.
 OVERLAP = 0.0015
 MAX_FRAME_DT = 0.25
+PLATFORM_EDGE = 0.19  # stage x just inside the platform's edge facing the pit [m]
+SLOT_ENDS = 0.07  # the slot runs this far past the pit's corners, to the end of the platform's slide [m]
 CUT_EDGE = np.array((0.0, 0.093, -0.085))  # middle of the bucket's cutting edge, from soil.PROFILE
 _mouth = PROFILE[-1] - PROFILE[0]
 _out = np.array((-_mouth[1], _mouth[0])) / np.linalg.norm(_mouth)
@@ -229,6 +231,10 @@ def create_soil(device=None, *, stage=None, backend="pbd"):
     soil.plain = np.where(soil.block, rim - DEPTH, outside).astype(np.float32)
     if stage is not None:
         WorldColliders(stage).raise_ground(soil.cx, soil.cy, soil.plain)
+        # The colliders leave a 4 cm slot between the machine's platform and the frame; the scan is solid there.
+        offset = local_xy(xy)
+        slot = (offset[..., 0] < -half[0]) & (soil.cx > PLATFORM_EDGE) & (np.abs(offset[..., 1]) < half[1] + SLOT_ENDS)
+        soil.plain[slot] = np.maximum(soil.plain, rim)[slot]
     soil.reset(top=rim, stamp=None if stage is None else object_stamp(stage, soil.cx, soil.cy))
     return soil
 
