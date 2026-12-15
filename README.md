@@ -90,6 +90,29 @@ for i in 1 2 3; do ROS_DOMAIN_ID=$((50+i)) ros2/collect.sh logs/bags/night-$i --
   > logs/bags/night-$i.sim.log 2>&1 & sleep 20; done
 ```
 
+### Faster, without ROS
+
+`collect_batched.py` records the same episodes without ROS, several rooms per Isaac Sim, and converts them afterwards:
+
+```bash
+D=logs/datasets/demo
+uv run --no-sync python collect_batched.py --envs 4 --raw-log $D/raw --depth-out $D/depth --ir-width 640 --expert 2 --episodes 5
+uv run --no-sync python tools/review_video.py $D/raw/env_* --out $D/review        # one MP4 per episode, to watch
+uv run --script raw_to_lerobot.py $D/raw/env_* --root $D/lerobot --repo-id local/demo  # LeRobot v3, kaivuri_ir.json features
+ros2/raw_to_bag.sh $D/raw/env_0 $D/bags/room_0                                    # MCAP; --plain-images for RViz
+```
+
+Infrared is stored as AV1 with the real robot's settings, depth lossless; the height maps are rebuilt from the depth.
+On an RTX 5080 and a six-core i5-8600K at 640x480, four rooms with the splat record at about 1.5x real time and
+twelve rooms with `--no-splat` at over 3x. With the splat a shared renderer adds faint, steady dark patches that grow
+with the number of rooms: 8 % of the image is off by more than 4 grey levels at four rooms, 29 % at twelve.
+
+`tools/collect_night.py` repeats this in sessions with new seeds until there are enough hours of successful episodes:
+
+```bash
+systemd-inhibit --what=sleep:idle uv run --no-sync python tools/collect_night.py /data/datasets/night-01 --hours 10
+```
+
 To watch the expert without ROS, render an overview at 10x:
 
 ```bash

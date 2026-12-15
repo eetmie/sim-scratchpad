@@ -1,0 +1,118 @@
+"""Unattended collection: run collect_batched.py in sessions until there are enough hours of successful episodes.
+
+    systemd-inhibit --what=sleep:idle uv run --no-sync python tools/collect_night.py /data/datasets/NAME --hours 10
+
+Each session is a fresh Isaac Sim with new seeds, so a crash or a leak costs at most one session; whatever a broken
+session finished is kept. A session that stops writing for --stale-min is ended and the next one starts. Running the
+same command again continues the dataset. Further arguments go to collect_batched.py, e.g. ``--no-splat``.
+
+Afterwards: uv run --script raw_to_lerobot.py /data/datasets/NAME/session_*/raw/env_* --root DIR --repo-id local/NAME
+"""
+
+import argparse
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(HERE))
+from raw_log import read_records  # noqa: E402
+
+FPS = 30
+MIN_FREE = 20 << 30  # bytes left on the disk to start another session
+
+
+def successful(session):
+    """(successful episodes, all episodes, seconds of successful data) in one session's rooms."""
+    good = total = frames = 0
+    for path in sorted(session.glob("raw/env_*/frames.raw")):
+        count, started = 0, False
+        for kind, meta, _ in read_records(path, decode=False):
+            if kind == "exposure":
+                count += 1
+            elif kind in ("episode", "close"):
+                if started:
+                    total += 1
+                    if meta["event_info"]["end"].get("success"):
+                        good, frames = good + 1, frames + count
+                started, count = True, 0
+    return good, total, frames / FPS
+
+
+def run(session, args, seed, extra):
+    """Run one session; False if it failed or froze."""
+    command = [sys.executable, str(HERE / "collect_batched.py"), "--envs", str(args.envs),
+               "--raw-log", str(session / "raw"), "--depth-out", str(session / "depth"), "--ir-width", "640",
+               "--sand-seed", str(seed), "--expert", str(args.cycles), "--episodes", str(args.episodes), *extra]
+    with open(session / "collect.log", "w") as log:
+        process = subprocess.Popen(command, cwd=HERE, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    changed = time.time()
+    try:
+        while process.poll() is None:
+            time.sleep(10)
+            changed = max(changed, *(path.stat().st_mtime for path in session.glob("raw/env_*/frames.raw")), 0)
+            if time.time() - changed > 60 * args.stale_min:
+                print(f"{session.name}: nothing recorded for {args.stale_min:g} min, ending it", flush=True)
+                break
+    finally:
+        if process.poll() is None:
+            process.send_signal(signal.SIGTERM)
+            try:
+                process.wait(90)
+            except subprocess.TimeoutExpired:
+                pass
+        try:
+            os.killpg(process.pid, signal.SIGKILL)  # workers a crashed renderer left behind
+        except ProcessLookupError:
+            pass
+        process.wait()
+        (HERE / "ucode.elf").unlink(missing_ok=True)  # the renderer drops this file in its working directory
+    return process.returncode == 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                     allow_abbrev=False)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--hours", type=float, required=True, help="Successful data to collect, in recorded hours")
+    parser.add_argument("--envs", type=int, default=4)
+    parser.add_argument("--cycles", type=int, default=2, help="Dig cycles per episode")
+    parser.add_argument("--episodes", type=int, default=20, help="Episodes per room and session")
+    parser.add_argument("--seed", type=int, default=1000, help="Seed of the first room; every later room adds one")
+    parser.add_argument("--stale-min", type=float, default=10.0)
+    args, extra = parser.parse_known_args()
+    args.out = args.out.resolve()
+    args.out.mkdir(parents=True, exist_ok=True)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit("stopped"))  # through run()'s cleanup
+    begun, seconds, good, empty = time.monotonic(), 0.0, 0, 0
+    done = sorted(args.out.glob("session_*"))
+    for session in done:
+        kept, _, length = successful(session)
+        good, seconds = good + kept, seconds + length
+    number = int(done[-1].name.split("_")[1]) + 1 if done else 0
+    if done:
+        print(f"Continuing: {good} successful episodes, {seconds / 3600:.2f} h", flush=True)
+    while seconds < 3600 * args.hours:
+        if shutil.disk_usage(args.out).free < MIN_FREE:
+            sys.exit("The disk is nearly full")
+        session = args.out / f"session_{number:03d}"
+        session.mkdir()
+        started = time.monotonic()
+        clean = run(session, args, args.seed + number * args.envs, extra)
+        kept, total, length = successful(session)
+        good, seconds, number, empty = good + kept, seconds + length, number + 1, 0 if kept else empty + 1
+        took = time.monotonic() - started
+        print(f"{time.strftime('%H:%M')} {session.name}: {'ok' if clean else 'FAILED, see its collect.log'}, "
+              f"{kept} of {total} episodes successful, {length / 60:.0f} min of data in {took / 60:.0f} min "
+              f"({length / took:.2f}x) | so far {good} episodes, {seconds / 3600:.2f} of {args.hours:g} h", flush=True)
+        if empty == 3:
+            sys.exit("Three sessions in a row recorded nothing; stopping")
+    print(f"Done: {good} successful episodes, {seconds / 3600:.2f} h in {(time.monotonic() - begun) / 3600:.1f} h")
+
+
+if __name__ == "__main__":
+    main()
