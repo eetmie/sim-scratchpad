@@ -6,6 +6,7 @@ Only standard ROS messages are required, including the FastDEM map's PointCloud2
 
 import collections
 import json
+import logging
 import math
 import threading
 import time
@@ -15,22 +16,23 @@ from ros2.map_contract import FRONT_FRAME, SURROUND_FRAME, depth_millimetres, gr
 from ros2.sensors import COMMAND_SIGN, COMMAND_TIMEOUT_S, COMMAND_TOPIC, EPISODE_REQUEST_TOPIC
 from scipy.spatial.transform import Rotation
 
+logger = logging.getLogger(__name__)
+# A topic keeps this many messages for subscribers that missed them. With one, a busy machine lost up to 80% of
+# whichever 640x480 image was sent second: the retry came after the next frame had replaced it.
+QUEUE = 100
+CONFIRM_FRAMES = 50  # the sim waits for its subscribers this often, so a queue never overflows
+CONFIRM_TIMEOUT_S = 10.0  # a lost message is sent again within about 3 s
+
 
 class ViewerRosBridge:
     def __init__(self, profile, *, clock_mode, cameras=False, depth=False, cloud_hz=None, ros_args=()):
         # Import only after the launcher's ROS environment/Isaac bridge is ready.
-        import rclpy
         from builtin_interfaces.msg import Time
         from geometry_msgs.msg import TransformStamped
-        from rclpy.context import Context
-        from rclpy.executors import SingleThreadedExecutor
         from rclpy.qos import DurabilityPolicy, QoSProfile
-        from rclpy.signals import SignalHandlerOptions
         from rosgraph_msgs.msg import Clock
         from sensor_msgs.msg import CameraInfo, Image, JointState, PointCloud2, PointField, TimeReference
         from std_msgs.msg import Header, String
-        from std_srvs.srv import Trigger
-        from tf2_ros import TransformBroadcaster
 
         if cloud_hz is not None and (not math.isfinite(cloud_hz) or cloud_hz < 0):
             raise ValueError("ROS cloud frequency must be finite and nonnegative")
@@ -48,18 +50,11 @@ class ViewerRosBridge:
             Header=Header,
             String=String,
         )
-        self.context = Context()
-        rclpy.init(args=list(ros_args), context=self.context, signal_handler_options=SignalHandlerOptions.NO)
-        self.node = rclpy.create_node("isaac_terrain", context=self.context)
-        self.executor = SingleThreadedExecutor(context=self.context)
-        self.executor.add_node(self.node)
-        self.spin_thread = None
-        self.map_reset_requested = threading.Event()
-        self.node.create_service(Trigger, "/fastdem/reset_map", self.request_map_reset)
-        self.tf = TransformBroadcaster(self.node)
+        self.connect(ros_args)
         self.publishers = {}
         self.last_cloud_ns = None
         self.last_stamp_ns = None
+        self.unconfirmed = 0  # frames published since every subscriber was known to have them all
         self.episode = None
         self.task = "calibrated_scene_replay"
         # Extra fields for the next start and end events; an episode only ends as a success when told so.
@@ -67,11 +62,11 @@ class ViewerRosBridge:
         self.episode_requests = collections.deque()
         self.clock_mode = clock_mode
 
-        def publisher(key, message, topic, qos=1):
+        def publisher(key, message, topic, qos=QUEUE):
             self.publishers[key] = self.node.create_publisher(message, topic, qos)
 
         publisher("clock", Clock, "/clock")
-        publisher("joints", JointState, "/joint_states", 10)
+        publisher("joints", JointState, "/joint_states")
         publisher("host_time", TimeReference, "/excavator/time/host_capture")
         publisher("host_steady", TimeReference, "/excavator/time/host_monotonic")
         publisher("source_time", TimeReference, "/excavator/time/source_capture")
@@ -126,6 +121,40 @@ class ViewerRosBridge:
         self.publishers["metadata"].publish(String(data=json.dumps(metadata)))
         self.clock(1_000_000_000)
 
+    def connect(self, ros_args):
+        """Create the node, its executor and the TF broadcaster; raw_to_bag.py substitutes a bag writer."""
+        import rclpy
+        from rclpy.context import Context
+        from rclpy.executors import SingleThreadedExecutor
+        from rclpy.signals import SignalHandlerOptions
+        from std_srvs.srv import Trigger
+        from tf2_ros import TransformBroadcaster
+
+        self.context = Context()
+        rclpy.init(args=list(ros_args), context=self.context, signal_handler_options=SignalHandlerOptions.NO)
+        self.node = rclpy.create_node("isaac_terrain", context=self.context)
+        self.executor = SingleThreadedExecutor(context=self.context)
+        self.executor.add_node(self.node)
+        self.spin_thread = None
+        self.map_reset_requested = threading.Event()
+        self.node.create_service(Trigger, "/fastdem/reset_map", self.request_map_reset)
+        self.tf = TransformBroadcaster(self.node)
+
+    def confirm(self):
+        """Wait until every reliable subscriber has all messages so far; the data's clock does not run meanwhile."""
+        from rclpy.duration import Duration
+
+        self.unconfirmed = 0
+        publishers = {**self.publishers, "tf": self.tf.pub_tf}
+        if hasattr(self, "command_publisher"):
+            publishers["command"] = self.command_publisher
+        deadline = time.monotonic() + CONFIRM_TIMEOUT_S
+        late = [key for key, publisher in publishers.items()
+                if not publisher.wait_for_all_acked(Duration(seconds=max(0.0, deadline - time.monotonic())))]
+        if late:
+            logger.error("A ROS subscriber did not confirm %s within %g s: frames may be missing from a recording",
+                         ", ".join(late), CONFIRM_TIMEOUT_S)
+
     def time(self, stamp_ns):
         sec, nanosec = divmod(int(stamp_ns), 1_000_000_000)
         return self.types["Time"](sec=sec, nanosec=nanosec)
@@ -170,7 +199,7 @@ class ViewerRosBridge:
         if not hasattr(self, "command_publisher"):
             from std_msgs.msg import Float32MultiArray
 
-            self.command_publisher = self.node.create_publisher(Float32MultiArray, COMMAND_TOPIC, 10)
+            self.command_publisher = self.node.create_publisher(Float32MultiArray, COMMAND_TOPIC, QUEUE)
             self.command_type = Float32MultiArray
         values = [float(v * sign) for v, sign in zip(valves, COMMAND_SIGN)]
         self.command_publisher.publish(self.command_type(data=values))
@@ -238,6 +267,9 @@ class ViewerRosBridge:
             raise RuntimeError("Another /clock publisher is active. Use a separate ROS_DOMAIN_ID for this run.")
         if self.last_stamp_ns is not None and stamp_ns <= self.last_stamp_ns:
             raise ValueError("Observation timestamps must increase; never mix or reset the ROS clock")
+        if self.unconfirmed >= CONFIRM_FRAMES:
+            self.confirm()
+        self.unconfirmed += 1
         if episode != self.episode:
             if self.episode is not None:
                 self.event("end", self.episode, self.last_stamp_ns)
@@ -340,10 +372,8 @@ class ViewerRosBridge:
 
     def close(self):
         if self.episode is not None:
-            from rclpy.duration import Duration
-
             self.event("end", self.episode, self.last_stamp_ns)
-            self.publishers["episode"].wait_for_all_acked(Duration(seconds=0.5))
+            self.confirm()
         self.executor.shutdown()
         if self.spin_thread is not None:
             self.spin_thread.join()

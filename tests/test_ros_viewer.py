@@ -64,6 +64,37 @@ def test_cloud_follows_each_map_and_depth_payloads_follow_their_subscribers():
     assert [c.args[3] for c in bridge.image.call_args_list if c.args[0] == "surround"] == [1, 2, 3, 4]
 
 
+def test_the_sim_waits_for_its_subscribers_before_a_queue_can_overflow(monkeypatch, caplog):
+    import sys
+    from unittest.mock import Mock
+
+    from ros2.viewer_bridge import CONFIRM_FRAMES, QUEUE, ViewerRosBridge
+
+    monkeypatch.setitem(sys.modules, "rclpy", Mock())
+    monkeypatch.setitem(sys.modules, "rclpy.duration", Mock())
+    bridge = ViewerRosBridge.__new__(ViewerRosBridge)
+    bridge.node, bridge.tf, bridge.types = Mock(), Mock(), {"TimeReference": Mock(), "JointState": Mock()}
+    bridge.node.count_publishers.return_value = 1
+    bridge.header, bridge.time, bridge.clock, bridge.event = Mock(), Mock(), Mock(), Mock()
+    bridge.image, bridge.camera_info = Mock(), Mock()
+    bridge.publishers = {key: Mock() for key in ("host_time", "host_steady", "joints", "ir_arm")}
+    bridge.last_stamp_ns, bridge.episode, bridge.unconfirmed = None, None, 0
+    arrays = {"capture_host_unix_ns": 1, "capture_host_monotonic_ns": 1}
+    state = {"transforms": [], "joints": {}, "images": {"arm": (None, None)}}
+    arm, waiting, longest = bridge.publishers["ir_arm"], 0, 0
+    for stamp in range(1, 3 * CONFIRM_FRAMES + 2):
+        calls = arm.wait_for_all_acked.call_count
+        bridge.publish_exposure(arrays, state, stamp_ns=stamp, episode=0, source_ns=None)
+        waiting = 1 if arm.wait_for_all_acked.call_count > calls else waiting + 1
+        longest = max(longest, waiting)
+    assert arm.wait_for_all_acked.call_count == bridge.tf.pub_tf.wait_for_all_acked.call_count == 3
+    assert longest == CONFIRM_FRAMES < QUEUE
+    assert not caplog.records
+    arm.wait_for_all_acked.return_value = False  # a recorder that stopped answering is reported, not ignored
+    bridge.confirm()
+    assert "did not confirm ir_arm" in caplog.text
+
+
 def test_rotated_ir_camera_info_and_tf_project_the_same_pixel():
     info = {
         "image_rotation_deg": 180,
@@ -239,7 +270,7 @@ def test_live_ir_and_maps_share_acquisition_stamps_and_skip_missed_slots():
     mapping.capture_hz = 5
     mapping.robot_policy.policy = {"capture": {"ir_fps": 30}}
     ros.clock = FrameClock("wall", 5)
-    ros.count = 0
+    ros.count, ros.raw = 0, None
     stream = LiveSensors(mapping, ros)
     try:
         # Two camera slots are missed halfway through the run.
