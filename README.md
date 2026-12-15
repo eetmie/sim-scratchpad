@@ -69,8 +69,9 @@ container and pours it, a few times over, so the height map changes as the pit e
 the top and peels it from there. Every planned move clears the world's colliders and stays 3 cm from the pit
 walls and rim; touching the pit floor is allowed. Between episodes it draws a new scene: sand and soil parameters
 (`config/sand.json`), the machine 10 cm further or 2.5 cm closer, ±7 cm sideways and ±6° in yaw (always with
-the container in reach), small container shifts, light placement, intensity and colour, and the operator's
-pace, command delay (0–40 ms) and valve noise. An episode is kept when every cycle had a clear plan, no phase timed
+the container in reach), small container shifts, light placement, intensity and colour, command delay (0–40 ms)
+and valve noise. The working speed stays fixed, so a policy learns one tempo: valves open at most 70 %, except full
+stick for boom up and arm in. An episode is kept when every cycle had a clear plan, no phase timed
 out and sand reached the container.
 
 ```bash

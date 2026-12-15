@@ -42,7 +42,10 @@ TRANSIT_ABOVE, SAND_CLEARANCE = 0.07, 0.01
 # The boom always rises at least this much first [m]: after a pour the open bucket hangs just over the container.
 RAISE_AT_LEAST = 0.06
 TRANSIT = ("raise", "swing back", "reach")
-# Valves like a careful operator's: proportional opening (gain per rad of error) up to the episode's pace, opened
+# One working speed for every episode, so a policy learns one tempo: the largest valve opening, except full stick
+# for boom up and arm in, the digging strokes.
+PACE = 0.7
+# Valves like a careful operator's: proportional opening (gain per rad of error) up to that cap, opened
 # at most VALVE_RISE and closed at most VALVE_FALL per 10 ms tick, so the stick never jumps end to end.
 VALVE_GAIN, SLEW_GAIN, VALVE_RISE, VALVE_FALL = 1.2, 1.5, 0.02, 0.06
 
@@ -59,7 +62,6 @@ RANGES = {
     "light_shift_m": (-0.25, 0.25),  # each axis, moves the shadows
     "command_delay_ticks": (0, 4),  # 10 ms control ticks
     "command_noise": (0.0, 0.03),  # standard deviation on open valves
-    "pace": (0.45, 0.7),  # largest valve opening
 }
 MACHINE, CONTAINER = "/World/excavator_bucket", "/World/container"
 LIGHTS = ("/Environment/kattovalo_simple", "/Environment/kattovalo_key")
@@ -73,7 +75,7 @@ class AutoDig:
     """Follow a real scoop's teeth path below the local sand surface, then curl, lift, swing, pour and return."""
 
     def __init__(self, rig, surface=None, *, azimuth=None, far=None, reach=0.09, depth=0.06, floor_clearance=0.012,
-                 swing_deg=28.0, dump=None, pace=1.0, carry_above=0.06, start=None, transit=None):
+                 swing_deg=28.0, dump=None, carry_above=0.06, start=None, transit=None):
         """``surface(xy)`` gives the sand height; ``depth`` is the deepest cut below it [m].
 
         The scoop starts ``far`` from the slew axis along ``azimuth`` (default: the pit centre plus ``reach``).
@@ -83,7 +85,7 @@ class AutoDig:
         """
         from scene_sand import BUCKET_PATH, CUT_EDGE, DEPTH, PIT_CENTER, rim_height
 
-        self.rig, self.bucket, self.edge, self.pace = rig, BUCKET_PATH, CUT_EDGE, pace
+        self.rig, self.bucket, self.edge = rig, BUCKET_PATH, CUT_EDGE
         base = rig.base[:3, 3]
         offset = PIT_CENTER - base[:2]
         self.azimuth = math.atan2(offset[1], offset[0]) if azimuth is None else azimuth
@@ -181,6 +183,11 @@ class AutoDig:
             self.phases = [*lead, ("reach", [out, hover]), *self.phases]
         q = self.phases[-1][1][-1]
         self._raise = 1.0 if self.teeth(q + (0, 0.01, 0, 0))[0][2] > self.teeth(q)[0][2] else -1.0
+        scoop = dict(self.phases)["scoop"]
+        arm_in = np.sign(scoop[-1][2] - scoop[0][2]) or 1.0
+        self._high, self._low = np.full(4, PACE), np.full(4, -PACE)
+        (self._high if self._raise > 0 else self._low)[1] = self._raise
+        (self._high if arm_in > 0 else self._low)[2] = arm_in
         self.reset()
 
     def teeth(self, position):
@@ -251,7 +258,7 @@ class AutoDig:
         if name in ("penetrate", "scoop") and self._since > 300:
             reached = True
             self.stalls += 1
-        if reached or self.ticks > (600 + 150 * len(targets)) / self.pace:
+        if reached or self.ticks > (600 + 150 * len(targets)) / PACE:
             self._best, self._since = np.inf, 0
             if not last and reached:
                 self.index += 1
@@ -266,15 +273,16 @@ class AutoDig:
         # a stiff gain with a tight band made the loaded bucket bounce around every target.
         self._moving = np.abs(error) > np.where(self._moving, 0.01, 0.02)
         valves = np.where(self._moving,
-                          np.sign(error) * np.clip(DEAD_VALVE + VALVE_GAIN * np.abs(error), 0, self.pace), 0.0)
-        valves[0] = np.clip(SLEW_GAIN * error[0], -self.pace, self.pace)  # the slew has no dead zone
+                          np.sign(error) * np.clip(DEAD_VALVE + VALVE_GAIN * np.abs(error), 0, 1), 0.0)
+        valves[0] = SLEW_GAIN * error[0]  # the slew has no dead zone
+        valves = np.clip(valves, self._low, self._high)
         if digging and self._since > RELIEF_AFTER and self._raise * self.lift_offset < RELIEF_MAX:
             if self._since - ticks <= RELIEF_AFTER:
                 self.reliefs += 1
             self.lift_offset = self._raise * max(self._raise * (position[1] - targets[self.index][1]),
                                                  self._raise * self.lift_offset)
             opening = min(DEAD_VALVE + RELIEF_RAMP * (self._since - RELIEF_AFTER), RELIEF_VALVE)
-            valves[1] = self._raise * opening * self.pace
+            valves[1] = self._raise * opening
         return self._smooth(valves, ticks)
 
     def _smooth(self, valves, ticks):
@@ -405,13 +413,12 @@ class DigExpert:
 
             contact.obstacles = WorldColliders(self.stage)
         self.worker.delay, self.worker.noise = draw["command_delay_ticks"], draw["command_noise"]
-        self.pace = draw["pace"]
         self.sampled = {"scene": {
             "machine_shift_m": np.round(machine[:2], 3).tolist(), "machine_yaw_deg": round(draw["machine_yaw_deg"], 2),
             "container_shift_m": np.round(container[:2], 3).tolist(),
             "container_yaw_deg": round(draw["container_yaw_deg"], 2), "lights": lights,
             "command_delay_ms": draw["command_delay_ticks"] * 10, "command_noise": round(draw["command_noise"], 4),
-            "pace": round(self.pace, 3), "cycles": self.cycles}}
+            "pace": PACE, "cycles": self.cycles}}
 
     def container_ml(self):
         """Sand resting in the container plus grains above its floor footprint [ml]."""
@@ -447,7 +454,7 @@ class DigExpert:
         for index in order:
             azimuth, far, _ = sites[index]
             for carry_above in CARRY_ABOVE:
-                plan = AutoDig(self.rig, height_at, azimuth=azimuth, far=far, dump=(centre, top), pace=self.pace,
+                plan = AutoDig(self.rig, height_at, azimuth=azimuth, far=far, dump=(centre, top),
                                carry_above=carry_above, start=start, transit=transit)
                 if plan.ik_error >= 0.01:
                     break
