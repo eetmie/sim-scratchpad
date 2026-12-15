@@ -99,8 +99,9 @@ uv run --no-sync python tools/auto_dig.py --video logs/expert.mp4 --expert-minut
 ## Sand and hydraulics
 
 A Warp position-based dynamics solver (6 mm cells, CUDA) moves grains around the bucket and settles them back into
-the bed. Its contact feeds the hydraulic load gate. The boom, arm and bucket stall torques (12, 8 and 3 N·m,
-`STALL_NM` in `hydraulic_motion.py`) are set by feel, not measured. The sand never slows a joint below half its free
+the bed. Its contact feeds the hydraulic load gate. The slew, boom, arm and bucket stall torques
+(`STALL_NM` in `hydraulic_motion.py`, one per direction) are rounded estimates from pull-scale readings on the real
+machine. The sand never slows a joint below half its free
 speed (`min_soil_speed`), so the machine cannot get stuck. Override them with `--soil-stall-nm`, or turn the load off
 with `--no-soil-load`.
 

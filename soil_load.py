@@ -13,12 +13,12 @@ class SoilLoad:
         self.clock = clock
         self._world_transforms = rig.world_transforms
         self._arm = [(parent, frame, axis) for parent, _, frame, _, axis, index in rig.joints
-                     if index in (1, 2, 3)]
-        if len(self._arm) != 3:
-            raise ValueError("Expected lift, tilt and tool joints")
+                     if index is not None]
+        if len(self._arm) != 4:
+            raise ValueError("Expected slew, lift, tilt and tool joints")
         self._lock = threading.Lock()
         self._sample = None
-        self.gain = np.ones(3)  # per-joint load scale, set by SandController from the sand config
+        self.gain = np.ones(4)  # per-joint load scale, set by SandController from the sand config
         # The sand never slows a joint below this share of its free speed, so the machine cannot get stuck in it.
         self.min_speed = 0.5
 
@@ -41,15 +41,15 @@ class SoilLoad:
                 self._sample = (sampled_at, previous + 0.3 * (wrench - previous))
 
     def torques(self, position):
-        """Jᵀ times the soil wrench in lift, tilt, tool order [N·m]; no USD calls on the worker."""
+        """Jᵀ times the soil wrench in slew, lift, tilt, tool order [N·m]; no USD calls on the worker."""
         with self._lock:
             sample = self._sample
         # A stalled render loop cannot keep applying an old digging load to free-space motion.
         if sample is None or self.clock() - sample[0] > 0.25:
-            return np.zeros(3)
+            return np.zeros(4)
         force, world_moment = sample[1]
         world = self._world_transforms(position)
-        torques = np.empty(3)
+        torques = np.empty(4)
         for i, (parent, frame, local_axis) in enumerate(self._arm):
             joint = world[parent] @ frame
             axis = joint[:3, :3] @ local_axis

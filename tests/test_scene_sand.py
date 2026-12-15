@@ -701,7 +701,8 @@ def test_seeded_resets_redraw_terrain_and_soil_reproducibly():
             assert controller.soil.cfg.repose == sampled["soil"]["repose"]
             assert controller.soil.bulk_density == sampled["soil"]["bulk_density"]
             np.testing.assert_array_equal(
-                feedback.gain, [sampled["soil"][name] for name in ("load_boom", "load_arm", "load_bucket")])
+                feedback.gain,
+                [sampled["soil"][name] for name in ("load_slew", "load_boom", "load_arm", "load_bucket")])
             result.append((json.dumps(sampled, sort_keys=True), controller.soil.height.copy()))
         controller.close()
         return result

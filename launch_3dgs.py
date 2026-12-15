@@ -335,7 +335,7 @@ def parse_arguments(argv: list[str] | None = None):
     load = parser.add_mutually_exclusive_group()
     load.add_argument("--no-soil-load", action="store_true",
                       help="Drive the digging demo with the free-motion MLPs for comparison.")
-    load.add_argument("--soil-stall-nm", type=float, nargs=3, metavar=("BOOM", "ARM", "BUCKET"),
+    load.add_argument("--soil-stall-nm", type=float, nargs=4, metavar=("SLEW", "BOOM", "ARM", "BUCKET"),
                       help="Stall torque in N m per joint, both directions; default hydraulic_motion.STALL_NM.")
     parser.add_argument(
         "--ir-width", type=int, help="IR image width (demo 224, ROS cameras 640), preserving field of view."
@@ -366,7 +366,7 @@ def parse_arguments(argv: list[str] | None = None):
     if (args.soil_stall_nm is not None or args.no_soil_load) and (args.mode != "gamepad" or args.nodynamics):
         parser.error("Soil load options require --mode gamepad with hydraulic dynamics")
     if args.soil_stall_nm and not all(math.isfinite(x) and x > 0 for x in args.soil_stall_nm):
-        parser.error("--soil-stall-nm requires three positive finite torques")
+        parser.error("--soil-stall-nm requires four positive finite torques")
     if (args.sand_config or args.sand_seed is not None) and not args.mode:
         parser.error("--sand-config and --sand-seed require --mode")
     if args.depth_divisor is None:
@@ -420,7 +420,7 @@ def create_motion(args, stage, command_source, bridge, sand=None, *, floating=Fa
         stall_nm = args.soil_stall_nm or STALL_NM
         soil_gate = HydraulicSoilGate(args.actuator_repo, feedback, stall_nm)
         sand.enable_load_feedback(feedback)
-        logger.info("Soil load boom/arm/bucket stall torques %s N m (experimental)", stall_nm)
+        logger.info("Soil load slew/boom/arm/bucket stall torques %s N m (experimental)", stall_nm)
     motion = HydraulicMotion(joints.initial, joints.limits, dynamics=not args.nodynamics,
                              repo=args.actuator_repo, contact=None if floating else BasinContact(joints), soil_gate=soil_gate)
     if not floating:

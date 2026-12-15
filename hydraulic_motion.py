@@ -23,9 +23,12 @@ SLEW = "revolute_carriage"
 JOINTS = (SLEW, *ARM_JOINTS)
 ARM_MODEL = "actuator_pivot"
 DT = 0.01
-# Boom, arm and bucket stall torques [N·m], both directions. Placeholders set by feel against the PBD loads;
-# replace with relief pressure x cylinder area x lever arm (docs/load_aware_dynamics.md in the actuator repo).
-STALL_NM = (12.0, 8.0, 3.0)
+# Slew, boom, arm and bucket stall torques [N·m] as (negative, positive) joint direction: (slew, slew),
+# (lower, lift), (push, pull), (dump, curl). Rounded from pull-scale readings on the real machine at 20-25 bar:
+# slew 5, lift 6.6, push 4.1, pull 6.3, dump 6.7, curl 12 kg, times 9.81 and the distance from the joint,
+# assuming the scale was at the bucket teeth in a mid-reach pose. The weaker direction gives about 0.6 of the
+# stronger (push/pull 0.65, dump/curl 0.56: less piston area on the rod side), so lower = 0.6 x lift, unmeasured.
+STALL_NM = ((22.0, 22.0), (20.0, 32.0), (12.0, 18.0), (6.0, 10.0))
 GAMEPAD_DEADZONE = 0.30  # Direct valve teleop in Isaac-hydraulic-actuator/sim.py.
 
 
@@ -60,19 +63,21 @@ class HydraulicSoilGate:
 
             if Path(core.__file__).resolve().parent.parent != repo:
                 raise RuntimeError(f"A different hydraulic_controller is already loaded from {core.__file__}")
-            self.gate = core.LoadGate(1, "cpu")
+            # The gate takes three joints a row: boom, arm, bucket, then slew with two unused columns.
+            self.gate = core.LoadGate(2, "cpu")
         except (ModuleNotFoundError, AttributeError) as error:
             raise RuntimeError(f"Soil loading needs the actuator load-gate branch in {repo}. "
                                "Use --no-soil-load to run the free-motion comparison.") from error
         finally:
             sys.path.remove(str(repo))
-        # Research settings, symmetric across valve directions until a weighed-load fit is available.
-        self.gate.stall[:] = torch.tensor(stall_nm, dtype=torch.float32).reshape(1, 3, 1)
+        # One value per joint means the same in both directions.
+        stall = torch.tensor(stall_nm, dtype=torch.float32).reshape(4, -1).expand(4, 2)
+        self.gate.stall[0], self.gate.stall[1, 0] = stall[1:], stall[0]
         self.feedback = feedback
         self.slowed_ticks = 0
-        self.min_speed_factor = np.ones(3)
-        self.peak_abs_solver_torque_nm = np.zeros(3)
-        self.peak_abs_torque_nm = np.zeros(3)
+        self.min_speed_factor = np.ones(4)
+        self.peak_abs_solver_torque_nm = np.zeros(4)
+        self.peak_abs_torque_nm = np.zeros(4)
 
     def reset(self):
         self.gate.reset(slice(None))
@@ -82,9 +87,12 @@ class HydraulicSoilGate:
 
         solver_torque = self.feedback.torques(position)
         torque = self.load_gain * solver_torque
-        load = torch.as_tensor(torque, dtype=torch.float32).reshape(1, 3)
-        velocity = torch.as_tensor(free_velocity, dtype=torch.float32).reshape(1, 3)
-        factor = np.maximum(self.gate(load, velocity, DT).numpy()[0], self.feedback.min_speed)
+        load, velocity = torch.zeros(2, 3), torch.zeros(2, 3)
+        for rows, values in ((load, torque), (velocity, free_velocity)):
+            values = torch.as_tensor(values, dtype=torch.float32)
+            rows[0], rows[1, 0] = values[1:], values[0]
+        gated = self.gate(load, velocity, DT).numpy()
+        factor = np.maximum(np.append(gated[1, 0], gated[0]), self.feedback.min_speed)
         self.peak_abs_solver_torque_nm = np.maximum(self.peak_abs_solver_torque_nm, np.abs(solver_torque))
         self.peak_abs_torque_nm = np.maximum(self.peak_abs_torque_nm, np.abs(torque))
         self.min_speed_factor = np.minimum(self.min_speed_factor, factor)
@@ -93,7 +101,7 @@ class HydraulicSoilGate:
 
     def report(self):
         return {
-            "stall_nm": self.gate.stall[0, :, 0].tolist(),
+            "stall_nm": [self.gate.stall[1, 0].tolist(), *self.gate.stall[0].tolist()],
             "load_gain": self.load_gain,
             "peak_abs_solver_torque_nm": self.peak_abs_solver_torque_nm.tolist(),
             "peak_abs_torque_nm": self.peak_abs_torque_nm.tolist(),
@@ -184,8 +192,7 @@ class HydraulicMotion:
             velocity[1:4] = self.guard.apply(self.position[1:4], velocity[1:4], command[1:4])
         free = velocity
         if self.soil_gate is not None:
-            velocity = free.copy()
-            velocity[1:4] = self.soil_gate.apply(self.position, free[1:4])
+            velocity = self.soil_gate.apply(self.position, free)
         proposed = self.position + DT * velocity
         target = np.clip(proposed, self.limits[:, 0], self.limits[:, 1])
         at_limit = proposed != target

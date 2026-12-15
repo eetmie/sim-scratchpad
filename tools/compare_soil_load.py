@@ -87,12 +87,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--actuator-repo", type=Path)
     parser.add_argument("--device", default="cpu", help="Warp soil device, e.g. cpu or cuda:0")
-    parser.add_argument("--soil-stall-nm", type=float, nargs=3, metavar=("BOOM", "ARM", "BUCKET"),
-                        help="Set the loaded run's three stall torques in N m. Defaults to the live demo settings.")
+    parser.add_argument("--soil-stall-nm", type=float, nargs=4, metavar=("SLEW", "BOOM", "ARM", "BUCKET"),
+                        help="Set the loaded run's four stall torques in N m. Defaults to the live demo settings.")
     parser.add_argument("--out", type=Path, default=ROOT / "logs/soil-integration/paired.json")
     args = parser.parse_args()
     if args.soil_stall_nm is not None and (not np.isfinite(args.soil_stall_nm).all() or min(args.soil_stall_nm) <= 0):
-        parser.error("--soil-stall-nm requires three positive finite torques")
+        parser.error("--soil-stall-nm requires four positive finite torques")
     repo = actuator_checkout(args.actuator_repo)
     report = {"soil_device": args.device, "model_dt_s": DT, "arm_joints": ARM_JOINTS, "stroke": STROKE}
     free, report["free"] = run(repo, args.device, gated=False)

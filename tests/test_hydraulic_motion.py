@@ -25,9 +25,10 @@ def test_gamepad_cli_and_replay_are_separate():
     remap = ["-r", "/excavator/command:=/test/command"]
     assert parse_arguments(["--headless", "--mode", "gamepad", "--ros", "--ros-args", *remap]).ros_args == remap
     assert parse_arguments(["--mode", "gamepad", "--no-soil-load"]).no_soil_load
-    assert parse_arguments(["--mode", "gamepad", "--soil-stall-nm", "12", "8", "3"]).soil_stall_nm == [12, 8, 3]
+    stall = parse_arguments(["--mode", "gamepad", "--soil-stall-nm", "22", "12", "8", "3"]).soil_stall_nm
+    assert stall == [22, 12, 8, 3]
     for argv in (["--nodynamics"], ["--ir-width", "0"], ["--mode", "replay", "--no-soil-load"],
-                 ["--mode", "gamepad", "--soil-stall-nm", "inf", "8", "3"]):
+                 ["--mode", "gamepad", "--soil-stall-nm", "inf", "12", "8", "3"]):
         with pytest.raises(SystemExit):
             parse_arguments(argv)
 
@@ -122,14 +123,14 @@ def test_partial_basin_contact_reports_the_velocity_used_by_the_model():
 
 
 @pytest.mark.parametrize("gain", [1.0, 0.06])
-def test_external_load_gate_slows_only_physical_arm_motion_and_resets(gain):
+def test_external_load_gate_slows_loaded_joints_and_resets(gain):
     try:
         repo = actuator_checkout()
     except FileNotFoundError as error:
         pytest.skip(str(error))
-    torque = np.array([-9. / gain, 0., 0.])
+    torque = np.array([0., -9. / gain, 0., 0.])
     feedback = SimpleNamespace(torques=lambda position: torque, min_speed=0.0)
-    gate = HydraulicSoilGate(repo, feedback, [12, 8, 3], load_gain=gain)
+    gate = HydraulicSoilGate(repo, feedback, [22, 12, 8, 3], load_gain=gain)
     rig = SceneJoints(scene())
     motion = HydraulicMotion(rig.initial, rig.limits, dynamics=False, soil_gate=gate)
     history = []
@@ -145,7 +146,7 @@ def test_external_load_gate_slows_only_physical_arm_motion_and_resets(gain):
     np.testing.assert_allclose(history[1], [0.5, 0.25, 0.125, 0.0])
     assert gate.report()["slowed_ticks"] == 2
     np.testing.assert_allclose(gate.report()["peak_abs_solver_torque_nm"], np.abs(torque))
-    np.testing.assert_allclose(gate.report()["peak_abs_torque_nm"], [9, 0, 0])
+    np.testing.assert_allclose(gate.report()["peak_abs_torque_nm"], [0, 9, 0, 0])
     torque[:] = 0
     motion.reset()
     motion.step([0.25, 1, 1, 1])
@@ -158,15 +159,33 @@ def test_load_far_past_stall_still_leaves_half_the_free_speed():
         repo = actuator_checkout()
     except FileNotFoundError as error:
         pytest.skip(str(error))
-    feedback = SimpleNamespace(torques=lambda position: np.array([-60., -40., -15.]), min_speed=0.5)  # five times the stall
-    gate = HydraulicSoilGate(repo, feedback, [12, 8, 3])
+    load = np.array([-110., -60., -40., -15.])  # five times the stall
+    feedback = SimpleNamespace(torques=lambda position: load, min_speed=0.5)
+    gate = HydraulicSoilGate(repo, feedback, [22, 12, 8, 3])
     rig = SceneJoints(scene())
     motion = HydraulicMotion(rig.initial, rig.limits, dynamics=False, soil_gate=gate)
     motion.arm_model = SimpleNamespace(predict_velocity=lambda *_: [0.5, 0.25, 0.125, 0.0], reset=lambda: None)
     for _ in range(50):
         motion.step([0.25, 1, 1, 1])
-    np.testing.assert_allclose(motion.velocity[1:], [0.25, 0.125, 0.0625])
+    np.testing.assert_allclose(motion.velocity, [0.1, 0.25, 0.125, 0.0625])
     np.testing.assert_allclose(gate.report()["min_speed_factor"], 0.5)
+
+
+def test_stall_torque_depends_on_the_joint_direction():
+    try:
+        repo = actuator_checkout()
+    except FileNotFoundError as error:
+        pytest.skip(str(error))
+    load = np.array([-8., -8., -8., -8.])  # opposes positive motion only
+    feedback = SimpleNamespace(torques=lambda position: load, min_speed=0.0)
+    stall = ((16, 16), (10, 32), (12, 16), (6, 10))
+    gate = HydraulicSoilGate(repo, feedback, stall)
+    np.testing.assert_allclose(gate.apply(np.zeros(4), np.ones(4)), np.sqrt(1 - np.array([0.5, 0.25, 0.5, 0.8])))
+    load *= -1
+    gate.reset()
+    expected = -np.sqrt(1 - np.array([0.5, 0.8, 2 / 3, 1]))
+    np.testing.assert_allclose(gate.apply(np.zeros(4), -np.ones(4)), expected, atol=1e-6)
+    assert gate.report()["stall_nm"] == [list(pair) for pair in stall]
 
 
 def test_worker_advances_while_main_thread_waits_for_a_slow_frame():

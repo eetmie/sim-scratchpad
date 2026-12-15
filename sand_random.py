@@ -23,8 +23,8 @@ import numpy as np
 from scipy.ndimage import gaussian_filter
 
 DEFAULT_CONFIG = Path(__file__).resolve().parent / "config/sand.json"
-# How strongly sand on the bucket loads each arm joint; 2 feels like half the stall torque on that joint.
-LOAD_GAINS = ("load_boom", "load_arm", "load_bucket")
+# How strongly sand on the bucket loads each joint; 2 feels like half the stall torque on that joint.
+LOAD_GAINS = ("load_slew", "load_boom", "load_arm", "load_bucket")
 # Solver settings that can change between episodes without rebuilding its grid or particle pool.
 SOIL_PARAMETERS = ("friction", "cohesion", "repose", "settle_seconds", "settle_speed", "bulk_density",
                    "cut_resistance", "min_soil_speed", *LOAD_GAINS)
