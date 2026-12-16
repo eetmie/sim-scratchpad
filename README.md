@@ -185,7 +185,7 @@ Across the 110 visible map updates, the median absolute height difference was **
 on cells observed by both systems in each map. Known-cell overlap (intersection over
 union) was 88% for the front and 89% for the surround.
 
-The comparison video was recorded with the original full-resolution scan. [Camera calibration](camera_calibration/README.md) · [Heightmap profile](config/heightmaps/README.md)
+The comparison video was recorded with the original full-resolution scan. [Camera calibration](camera_calibration/README.md) · [Heightmap profile](config/heightmaps/README.md) · [Real sensor and valve noise](REAL_NOISE.md)
 
 ## Tests
 
