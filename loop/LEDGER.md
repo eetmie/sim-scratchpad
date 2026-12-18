@@ -68,3 +68,5 @@ On the 4-minute test scenes (seed 910000, episode 0 of rooms 0-3), so their take
 - Unexplained: the seed-1 end-stop session's episode 4 poured 251 ml (it000: 889; the same episode in the video: 946).
   Runs of one seed are not identical, so single episodes do not compare.
 - Video: logs/loop/videos/expert_it001_10x.mp4, 12 episodes, all kept, no timeouts.
+- Decision (the person, 2026-12-18, after watching the video: "Current status looks good!"): KEEP, with the contact miss
+  known. it001 is the baseline expert from here on.
