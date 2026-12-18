@@ -105,3 +105,19 @@ On the 4-minute test scenes (seed 910000, episode 0 of rooms 0-3), so their take
 - Keep rule, all of: the expert in the new sand has no stall over 6 s, at most 2 phase timeouts in expert_clean +
   expert_long, and a worst-tenth load per scene of at least 80 % of it002's in both suites.
 - Tried before the runs: seed 521000, 14 minutes: 34 scoops of 308-819 ml, no stalls, 2 reliefs.
+
+## it004 (2026-12-18, supervised; a deeper cut)
+- Person's note, after the weak-scoop video: "Doesnt look bad at all, though could go little deeper".
+- Measured: the expert plans a 6 cm cut and reaches 5.5 cm (median of the deepest point per scoop); the human's strokes
+  reach 8.1 cm (10th-90th percentile 5.1-10.1, 33 strokes).
+- Tried in the it003 sand, seed 521000, 20 model minutes each (loop/tools/weak_digs.py stats --depth):
+    planned   load ml mean (p10)   deepest median   reliefs   teeth under 1 cm from the pit floor   s/scoop
+    6.0 cm    520 (373)            5.5 cm            4 of 48   3                                     16.1
+    7.5 cm    643 (482)            6.5 cm           12 of 48   4                                     16.7
+    9.0 cm    766 (585)            6.7 cm           21 of 46   9                                     17.3
+  No stalls, timeouts or loads under 150 ml in any of them.
+- Change: AutoDig depth 0.06 -> 0.075 m. Not 9 cm: nearly half its scoops need a boom relief, and it comes near the
+  pit floor twice as often, where the policies get stuck. "A little deeper" is what was asked.
+- Keep rule, all of, against it003 (same sand): sand mean higher by more than the paired standard error in expert_clean
+  and expert_long; no new stall over 6 s; phase timeouts at most 2 more; bucket on the pit floor at most 1.0 % of the
+  time; cycles per minute not lower by more than 0.15.

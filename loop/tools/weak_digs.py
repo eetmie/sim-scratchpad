@@ -51,6 +51,7 @@ class Session:
     def episode(self, on_frame=None):
         """One episode from a fresh bed; (result, one row per cycle)."""
         expert, rows, seen, previous = self.expert, [], None, None
+        planned = None  # the plan whose cut is being measured, with the sand as it was before it
         self.worker.sample_timed(None, True)
         self.sand.reset()
         while True:
@@ -63,18 +64,34 @@ class Session:
             previous = now
             plan = expert.plan
             phase = plan.phases[plan.phase][0] if plan is not None and not plan.done else "plan"
+            if plan is not None and plan is not planned:
+                planned, before = plan, self.sand.soil.height.copy()
+                deepest, floor, begun = 0.0, 1.0, now
+            if plan is not None and phase in ("penetrate", "scoop", "curl"):
+                from scene_sand import CUT_EDGE
+
+                matrix = self.rig.world_transforms(position)[self.bucket]
+                teeth, soil = matrix[:3, :3] @ CUT_EDGE + matrix[:3, 3], self.sand.soil
+                ix, iy = np.clip(((teeth[:2] - soil.origin) / soil.cfg.cell).astype(int), 0, soil.n - 1)
+                deepest = max(deepest, float(before[iy, ix] - teeth[2]))
+                floor = min(floor, float(teeth[2] - soil.base[iy, ix]))
             if phase == "swing" and seen is not plan:
                 seen = plan
                 rows.append({"cycle": expert.cycle, "load_ml": round(load_ml(self.sand)), "reliefs": plan.reliefs,
                              "lift_deg": round(float(np.degrees(abs(plan.lift_offset))), 1), "stalls": plan.stalls,
-                             "entry_over_rim_m": round(plan.entry - plan.rim, 3),
+                             "entry_over_rim_m": round(plan.entry - plan.rim, 3), "deepest_cm": round(100 * deepest, 1),
+                             "floor_cm": round(100 * floor, 1), "seconds": round(now - begun, 1),
                              "soil": {k: round(float(v), 2) for k, v in self.sand.parameters.items()}})
             if on_frame is not None:
                 on_frame(phase, now)
 
 
 def stats(args):
+    from dig_expert import AutoDig
     from pxr import Usd
+
+    if args.depth:
+        AutoDig.__init__.__kwdefaults__["depth"] = args.depth
 
     stage = Usd.Stage.Open(str(ROOT / "demo_env.usd"), load=Usd.Stage.LoadNone)
     for path in ("/World/excavator_bucket", "/World/container"):
@@ -186,6 +203,7 @@ def main():
     parser.add_argument("--episode", type=int, default=0)
     parser.add_argument("--runs", type=int, default=10)
     parser.add_argument("--below", type=float, default=450)
+    parser.add_argument("--depth", type=float, help="Deepest cut to plan instead of the expert's own [m] (stats)")
     parser.add_argument("--sand", help="A sand config with the settings to change (stats)")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
