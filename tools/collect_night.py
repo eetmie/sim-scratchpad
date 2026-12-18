@@ -4,7 +4,9 @@
 
 Each session is a fresh Isaac Sim with new seeds, so a crash or a leak costs at most one session; whatever a broken
 session finished is kept. A session that stops writing for --stale-min is ended and the next one starts. Running the
-same command again continues the dataset. Further arguments go to collect_batched.py, e.g. ``--no-splat``.
+same command again continues the dataset. Further arguments go to collect_batched.py, e.g. ``--no-splat`` or
+``--expert-variety '{"starts": 0.5, "empties": 0.12}'``. ``--cycles 2,10`` alternates sessions of short and long
+episodes; --episodes counts the short ones, and long sessions get fewer so that every session lasts about as long.
 
 Afterwards: uv run --script raw_to_lerobot.py /data/datasets/NAME/session_*/raw/env_* --root DIR --repo-id local/NAME
 """
@@ -16,6 +18,7 @@ import signal
 import subprocess
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[1]
@@ -27,27 +30,32 @@ MIN_FREE = 20 << 30  # bytes left on the disk to start another session
 
 
 def successful(session):
-    """(successful episodes, all episodes, seconds of successful data) in one session's rooms."""
+    """(successful episodes, all episodes, seconds of data to train on) in one session's rooms. With expert segments
+    only the frames of the parts to keep count."""
     good = total = frames = 0
     for path in sorted(session.glob("raw/env_*/frames.raw")):
-        count, started = 0, False
+        counts, segment, started = Counter(), None, False
         for kind, meta, _ in read_records(path, decode=False):
-            if kind == "exposure":
-                count += 1
+            if kind == "command":
+                segment = meta.get("segment")
+            elif kind == "exposure":
+                counts[segment] += 1
             elif kind in ("episode", "close"):
                 if started:
-                    total += 1
-                    if meta["event_info"]["end"].get("success"):
-                        good, frames = good + 1, frames + count
-                started, count = True, 0
+                    total, end = total + 1, meta["event_info"]["end"]
+                    if end.get("success"):
+                        left_out = sum(counts[s["id"]] for s in end.get("segments", ()) if not s["keep"])
+                        good, frames = good + 1, frames + counts.total() - left_out
+                started, counts = True, Counter()
     return good, total, frames / FPS
 
 
-def run(session, args, seed, extra):
+def run(session, args, cycles, seed, extra):
     """Run one session; False if it failed or froze."""
+    episodes = max(1, round(args.episodes * args.cycles[0] / cycles))
     command = [sys.executable, str(HERE / "collect_batched.py"), "--envs", str(args.envs),
                "--raw-log", str(session / "raw"), "--depth-out", str(session / "depth"), "--ir-width", "640",
-               "--sand-seed", str(seed), "--expert", str(args.cycles), "--episodes", str(args.episodes), *extra]
+               "--sand-seed", str(seed), "--expert", str(cycles), "--episodes", str(episodes), *extra]
     with open(session / "collect.log", "w") as log:
         process = subprocess.Popen(command, cwd=HERE, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     changed = time.time()
@@ -80,8 +88,10 @@ def main():
     parser.add_argument("out", type=Path)
     parser.add_argument("--hours", type=float, required=True, help="Successful data to collect, in recorded hours")
     parser.add_argument("--envs", type=int, default=4)
-    parser.add_argument("--cycles", type=int, default=2, help="Dig cycles per episode")
-    parser.add_argument("--episodes", type=int, default=20, help="Episodes per room and session")
+    parser.add_argument("--cycles", type=lambda text: [int(n) for n in text.split(",")], default=[2],
+                        help="Dig cycles per episode; a list such as 2,10 takes turns by session")
+    parser.add_argument("--episodes", type=int, default=20,
+                        help="Episodes per room and session, at the first number of --cycles")
     parser.add_argument("--seed", type=int, default=1000, help="Seed of the first room; every later room adds one")
     parser.add_argument("--stale-min", type=float, default=10.0)
     args, extra = parser.parse_known_args()
@@ -102,7 +112,7 @@ def main():
         session = args.out / f"session_{number:03d}"
         session.mkdir()
         started = time.monotonic()
-        clean = run(session, args, args.seed + number * args.envs, extra)
+        clean = run(session, args, args.cycles[number % len(args.cycles)], args.seed + number * args.envs, extra)
         kept, total, length = successful(session)
         good, seconds, number, empty = good + kept, seconds + length, number + 1, 0 if kept else empty + 1
         took = time.monotonic() - started

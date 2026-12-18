@@ -31,14 +31,14 @@ def load_ml(sand):
 
 
 class Session:
-    def __init__(self, stage, seed, cycles=2):
+    def __init__(self, stage, seed, cycles=2, config=None):
         from dig_expert import DigExpert
         from hydraulic_motion import DT, SteppedWorker
         from launch_3dgs import create_motion, parse_arguments
         from scene_sand import BUCKET_PATH, SandController
 
         self.DT, self.bucket = DT, BUCKET_PATH
-        self.sand = SandController(stage, gamepad=True, seed=seed)
+        self.sand = SandController(stage, gamepad=True, seed=seed, config=config)
         self.rig, threaded, _ = create_motion(
             parse_arguments(["--mode", "gamepad", "--headless", "--frames", "1"]), stage, lambda: (None, False), None,
             self.sand)
@@ -80,11 +80,12 @@ def stats(args):
     for path in ("/World/excavator_bucket", "/World/container"):
         stage.Load(path)
     stage.SetEditTarget(stage.GetSessionLayer())
-    session, args.out = Session(stage, args.seed), Path(args.out)
+    session, args.out = Session(stage, args.seed, config=args.sand), Path(args.out)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("w") as file:
         while session.motion.steps * session.DT < args.minutes * 60:
             result, rows = session.episode()
+            print(json.dumps(result), flush=True)
             for row in rows:
                 file.write(json.dumps({**row, "outcome": result["outcome"]}) + "\n")
             file.flush()
@@ -185,6 +186,7 @@ def main():
     parser.add_argument("--episode", type=int, default=0)
     parser.add_argument("--runs", type=int, default=10)
     parser.add_argument("--below", type=float, default=450)
+    parser.add_argument("--sand", help="A sand config with the settings to change (stats)")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
     (stats if args.what == "stats" else film)(args)

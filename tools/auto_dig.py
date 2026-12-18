@@ -82,7 +82,7 @@ def trial(stage, *, seed=None, config=None, device=None, on_frame=None, backend=
         sand.close()
 
 
-def expert_session(stage, *, seed=None, minutes=3.0, cycles=10, config=None, on_frame=None):
+def expert_session(stage, *, seed=None, minutes=3.0, cycles=10, config=None, on_frame=None, variety=None):
     """Run DigExpert episodes as launch_3dgs --expert does, without ROS, for ``minutes`` of model time."""
     from collections import deque
 
@@ -101,6 +101,8 @@ def expert_session(stage, *, seed=None, minutes=3.0, cycles=10, config=None, on_
         motion.soil_gate.feedback.clock = lambda: motion.steps * DT
         requests = deque()
         expert = DigExpert(stage, rig, worker, sand, requests, cycles=cycles, seed=seed)
+        if variety:
+            expert.vary(**variety)
         reports, episode, previous = [], 0, None
         while motion.steps * DT < minutes * 60:
             command, _ = expert()
@@ -126,7 +128,7 @@ def expert_session(stage, *, seed=None, minutes=3.0, cycles=10, config=None, on_
         sand.close()
 
 
-def record(path, seed, config, size=(960, 720), *, minutes=None, cycles=10, speed=10):
+def record(path, seed, config, size=(960, 720), *, minutes=None, cycles=10, speed=10, variety=None):
     """Render one trial, or ``minutes`` of expert episodes at ``speed`` times real time, into an MP4."""
     import cv2
 
@@ -184,7 +186,7 @@ def record(path, seed, config, size=(960, 720), *, minutes=None, cycles=10, spee
             if minutes is None:
                 report = trial(stage, seed=seed, config=config, on_frame=on_frame)
             else:
-                report = {"episodes": expert_session(stage, seed=seed, minutes=minutes, cycles=cycles, config=config,
+                report = {"episodes": expert_session(stage, seed=seed, minutes=minutes, cycles=cycles, config=config, variety=variety,
                                                      on_frame=on_frame)}
         finally:
             writer.stdin.close()
@@ -214,9 +216,11 @@ def main():
                         help="Run the dig-carry-pour expert over random episodes for this much model time; "
                              "with --video, render it at 10x.")
     parser.add_argument("--cycles", type=int, default=10, help="Expert dig cycles per episode.")
+    parser.add_argument("--variety", type=json.loads, help="DigExpert.vary settings for the expert video, as JSON")
     args = parser.parse_args()
     if args.video:
-        record(args.video, args.seed, args.sand_config, minutes=args.expert_minutes, cycles=args.cycles)
+        record(args.video, args.seed, args.sand_config, minutes=args.expert_minutes, cycles=args.cycles,
+               variety=args.variety)
     elif args.expert_minutes:
         from pxr import Usd
 

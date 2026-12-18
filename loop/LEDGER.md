@@ -91,3 +91,17 @@ On the 4-minute test scenes (seed 910000, episode 0 of rooms 0-3), so their take
   - the empty bucket carried to the container in at most 2 of 20 scenes of expert_empty (18 of 20 before it001);
   - cycles per minute not lower by more than 0.1; no new stall over 6 s; carry and dump timeouts not more.
 - The sand itself changes in it003, so it002 is measured in the old sand, against it001.
+
+## it003 (2026-12-18, supervised; a change to the sim's sand, not to the expert)
+- Person's note: "3. You can mimic the real demo commands, as they work irl?"
+- Measured (loop/tools/real_strokes.py, 33 dig strokes of the real drive, the real height map laid into the pit): in
+  sand the real tilt makes 0.64 of the free valve model's travel against 1.03 in matched air moves (same direction), at
+  every cut depth (0.47-0.62 from 0-2 to 6-12 cm); the sim's made 0.92. Scoop agrees (real 0.91, sim 0.92). Lift has too
+  few windows in the sand to say. An extra cutting force linear in depth did not fit better than a larger arm load gain.
+- With the real commands played freely from the start of each stroke (2 s), sim tilt travel / real: 1.46 at load_arm 1,
+  1.08 at 5, 0.99 at 8; correlation 0.97 -> 0.99. Fitted and checked on the same 33 strokes of one drive.
+- Change (config/sand.json only): load_arm 1.0 -> 6.5, randomized 4-9 instead of 0.4-2.0.
+- All suites change with it: it003 is the new baseline, and it000-it002 numbers do not compare with later ones.
+- Keep rule, all of: the expert in the new sand has no stall over 6 s, at most 2 phase timeouts in expert_clean +
+  expert_long, and a worst-tenth load per scene of at least 80 % of it002's in both suites.
+- Tried before the runs: seed 521000, 14 minutes: 34 scoops of 308-819 ml, no stalls, 2 reliefs.

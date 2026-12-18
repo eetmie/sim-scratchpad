@@ -6,7 +6,8 @@
 ``record`` lays the real height map from before each stroke into the pit and moves the bucket along the real path, so
 the sand sees the real depth and speed. The valve model gets the real commands and says how fast the arm would move
 without sand. The cutting load and the rest of the sand's load are stored apart, for cut_resistance 1 and gains 1.
-``fit`` then applies the sim's load gate with any settings. Slew angles are only used within a stroke, where their
+``fit`` then applies the sim's load gate with any settings. ``replay --arm G`` instead lets the sim arm drive itself
+through each stroke with the real commands, in sand with load_arm G, and prints how far each joint got. Slew angles are only used within a stroke, where their
 drift does not matter; the stroke is turned into the middle of the pit.
 """
 
@@ -76,9 +77,14 @@ def record(args):
     session = Session(stage, 1)
     sand, rig, motion = session.sand, session.rig, session.motion
     soil, feedback, DT = sand.soil, sand.feedback, session.DT
-    sand.set_soil(**{**sand.config["soil"], "cut_resistance": 1.0, "load_slew": 1.0, "load_boom": 1.0, "load_arm": 1.0,
-                     "load_bucket": 1.0})
-    motion.contact = motion.soil_gate = None  # the free motion; the gate is applied in ``fit``
+    replay = args.what == "replay"
+    if replay:
+        sand.set_soil(**{**sand.config["soil"], "load_arm": args.arm, "min_soil_speed": args.least})
+        motion.contact = None
+    else:
+        sand.set_soil(**{**sand.config["soil"], "cut_resistance": 1.0, "load_slew": 1.0, "load_boom": 1.0,
+                         "load_arm": 1.0, "load_bucket": 1.0})
+        motion.contact = motion.soil_gate = None  # the free motion; the gate is applied in ``fit``
     base = rig.base[:3, 3]
 
     def teeth(q):
@@ -98,7 +104,9 @@ def record(args):
     def quiet():
         parts.update(cut=np.zeros((2, 3)), rest=np.zeros((2, 3)))
 
-    sand._cutting_wrench, feedback.update, feedback.reset = cutting_wrench, update, quiet
+    if not replay:
+        sand._cutting_wrench, feedback.update, feedback.reset = cutting_wrench, update, quiet
+    travels = []
     out = {k: [] for k in ("stroke", "t", "q", "command", "free", "cut", "rest", "depth")}
     number, heading_of = 0, lambda p: np.arctan2(p[..., 1], p[..., 0])
     for episode in real_episodes():
@@ -132,6 +140,30 @@ def record(args):
             times = t[a:b + 1] - t[a]
             ticks = int(times[-1] / DT)
             frame = 0
+            if replay:
+                # Drift between sim and real poses grows with time, so a stroke is replayed for at most 2 s.
+                inside = int(np.argmax(depth[a:b + 1] > ENTER))  # start in the air just before the teeth go in
+                first = max(inside - 15, 0)
+                soil.reset(top=top)
+                sand._carry, sand.previous_transform = 0.0, rig_pose(q[first])
+                feedback.reset()
+                motion.initial = q[first].copy()
+                motion.reset()
+                offset, duration, previous = times[first], min(times[-1] - times[first], 2.5), 0
+                for k in range(int(duration / DT)):
+                    now = offset + (k + 1) * DT
+                    command = episode["command"][a + int(np.searchsorted(times, now - DT, side="right")) - 1]
+                    pose = motion.step(np.clip(command, -1, 1).astype(np.float32))
+                    tick = int((k + 1) * DT * 30 + 1e-6)
+                    if tick > previous:
+                        sand.update((tick - previous) / 30, rig_pose(pose), publish=False)
+                        previous = tick
+                    if k == 49:
+                        begun = pose.copy()
+                real_at = lambda now: np.array([np.interp(now, times, q[:, c]) for c in range(4)])
+                travels.append((np.degrees(pose - begun), np.degrees(real_at(offset + duration) - real_at(offset + 0.5))))
+                number += 1
+                continue
             for k in range(ticks):
                 now = (k + 1) * DT
                 pose = np.array([np.interp(now, times, q[:, c]) for c in range(4)])
@@ -155,6 +187,16 @@ def record(args):
                   f"{1000 * (lowest - floor):.0f} mm", flush=True)
             number += 1
             np.savez_compressed(args.out, **{k: np.array(v) for k, v in out.items()})
+
+
+    if replay:
+        sim, real = (np.array(x) for x in zip(*travels))
+        for j in (1, 2, 3):
+            m = np.abs(real[:, j]) > 5
+            print(f"load_arm {args.arm:g} {JOINTS[j]:6s} {m.sum():3d} strokes: sim travel / real travel "
+                  f"{np.abs(sim[m, j]).sum() / np.abs(real[m, j]).sum():.2f}, median error "
+                  f"{np.median(np.abs(sim[m, j] - real[m, j])):.1f} deg, correlation "
+                  f"{np.corrcoef(sim[m, j], real[m, j])[0, 1]:.2f}", flush=True)
 
 
 class Stored:
@@ -254,12 +296,15 @@ def fit(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("what", choices=("record", "fit"))
+    parser.add_argument("what", choices=("record", "fit", "replay"))
     parser.add_argument("file", nargs="?")
     parser.add_argument("--out")
+    parser.add_argument("--arm", type=float, default=1.0, help="load_arm for replay")
+    parser.add_argument("--least", type=float, default=0.5, help="min_soil_speed for replay")
     args = parser.parse_args()
-    if args.what == "record":
-        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+    if args.what != "fit":
+        if args.out:
+            Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         record(args)
     else:
         fit(args)
