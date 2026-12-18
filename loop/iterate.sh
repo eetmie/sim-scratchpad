@@ -2,7 +2,7 @@
 # One loop iteration by a fresh headless Claude Code run (loop/PROMPT.md). The queue runs it after each batch.
 #   loop/iterate.sh [--supervised]
 # Unattended only when loop/OBJECTIVE.md says "status: approved"; a STOP line in loop/NOTES.md ends the loop;
-# at most LOOP_PER_DAY iterations a day (default 16).
+# at most LOOP_PER_DAY iterations a day (default 16), each capped at LOOP_BUDGET_USD (default 5) of API use.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -19,7 +19,7 @@ echo "$(date '+%F %T') $id ($mode)"
 claude -p "$(cat loop/PROMPT.md)
 
 Mode: $mode. Your iteration id: $id. Today: $(date +%F)." \
-  --permission-mode dontAsk --no-session-persistence --output-format text \
+  --permission-mode dontAsk --no-session-persistence --output-format text --max-budget-usd "${LOOP_BUDGET_USD:-5}" \
   --allowedTools "Read" "Glob" "Grep" \
     "Edit(dig_expert.py)" "Edit(loop/LEDGER.md)" "Edit(loop/takeover.json)" "Edit(loop/tools/**)" \
     "Write(loop/proposals/**)" "Write(loop/tools/**)" "Write(loop/takeover.json)" \
