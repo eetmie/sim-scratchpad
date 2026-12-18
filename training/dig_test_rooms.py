@@ -138,6 +138,7 @@ def diggers(room):
             self.still = self.longest_still = 0
             self.emptied = None
             self.near_limit, self.near_phase, self.phase_timeouts = Counter(), Counter(), []
+            self.redigs_before = self.redigs
 
         def count_near_limits(self):
             """Frames with lift, tilt or scoop within NEAR_LIMIT_DEG of an end stop: per joint and side, and per phase
@@ -219,9 +220,10 @@ def diggers(room):
         def act(self):
             position, steps = self.worker.motion.position, self.worker.motion.steps
             ticks, self.steps = (0 if self.steps is None else steps - self.steps), steps
-            if self.plan is None:
-                self.plan = self._plan()
-            command = self.plan.command(position, ticks)
+            before = self.plan
+            command = self.drive(position, ticks)
+            if before is not None and self.plan is not before:  # it came up empty and digs again
+                self.phase_timeouts += before.timeouts
             if self.plan.done:
                 self.phase_timeouts += self.plan.timeouts
                 self.plan, self.cycle = None, self.cycle + 1
@@ -235,7 +237,7 @@ def diggers(room):
                     "soil": {k: round(float(v), 3) for k, v in self.sand.parameters.items()}, **self.sampled,
                     "mess": Latest.mess.draw if Latest.mess else None,
                     "empty_bucket": self.emptied, "takeovers": getattr(self, "takeovers", None),
-                    "near_limit_s": {k: round(v / FPS, 2) for k, v in sorted(self.near_limit.items())},
+                    "redigs": self.redigs - self.redigs_before, "near_limit_s": {k: round(v / FPS, 2) for k, v in sorted(self.near_limit.items())},
                     "near_limit_phase_s": {k: round(v / FPS, 2) for k, v in sorted(self.near_phase.items())},
                     "phase_timeouts": self.phase_timeouts + (list(self.plan.timeouts) if self.plan is not None
                                                              and not TAKEOVER_ON else [])}

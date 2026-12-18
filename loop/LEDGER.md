@@ -70,3 +70,24 @@ On the 4-minute test scenes (seed 910000, episode 0 of rooms 0-3), so their take
 - Video: logs/loop/videos/expert_it001_10x.mp4, 12 episodes, all kept, no timeouts.
 - Decision (the person, 2026-12-18, after watching the video: "Current status looks good!"): KEEP, with the contact miss
   known. it001 is the baseline expert from here on.
+
+## it002 (2026-12-18, supervised; the person asked for the empty-bucket fix and to see the weak episode)
+- Person's notes: "1. Yes this needs to be fixed. Also we dont esnt to train in the empty scoop, so the empty fix data
+  should come from 'already scooped' state. 2. Yes, longer episoder will help. You can even start the env from some
+  pseudo-random pose (not inside collisions)". Point 4 was to show the weak 251 ml episode.
+- Measured on it001 (loop/tools/weak_digs.py): the weak episode was caught on the third repeat of seed 1 episode 4
+  (125 and 73 ml in the bucket against 575 and 379 in a good run of the same scene; video
+  logs/loop/weak/film/good_vs_weak_3x.mp4). Cause: the sand holds the bucket for half a second, the boom relief raises
+  the boom 2-4 deg, and it stays raised, so the rest of the cut skims. In new scenes (seed 520000) nearly all loads
+  under 150 ml came with a relief.
+- Change: (1) the boom goes back down to the planned cut at 2 deg/s once the bucket moves again; (2) a bucket with under
+  150 ml after the lift digs again instead of carrying it, at most 3 times a cycle. One commit, two edits: the first
+  makes weak scoops rare, the second catches the rest.
+- For collection only, off in every suite (DigExpert.vary): drawn start poses, loads that vanish on the way, and
+  segment marks so that failed scoops stay out of training. Checked by a smoke collection (seed 530000), not by a suite.
+- Keep rule, all of:
+  - loads under 150 ml at most half of it001's share in the seed-520000 session (40 model minutes);
+  - sand mean and worst tenth not lower than it001 by more than the paired standard error, expert_clean and expert_long;
+  - the empty bucket carried to the container in at most 2 of 20 scenes of expert_empty (18 of 20 before it001);
+  - cycles per minute not lower by more than 0.1; no new stall over 6 s; carry and dump timeouts not more.
+- The sand itself changes in it003, so it002 is measured in the old sand, against it001.

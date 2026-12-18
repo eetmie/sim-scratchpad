@@ -5,6 +5,7 @@
 draws a new scene between episodes: sand, machine and container placement, lights, command delay and noise.
 """
 
+import itertools
 import math
 
 import numpy as np
@@ -28,6 +29,9 @@ POUR_BEYOND = 0.08
 # [10 ms ticks] open the raise valve from its dead zone, wider each tick, until the bucket moves again;
 # at most this much raise per cycle [rad].
 RELIEF_AFTER, RELIEF_RAMP, RELIEF_VALVE, RELIEF_MAX = 50, 0.004, 0.6, math.radians(6)
+# Once the bucket moves again the boom goes back down to the planned cut, this fast [rad per 10 ms tick]: left up, the
+# rest of the cut only skimmed the sand and 125 ml came up instead of 575 (2026-12-18).
+RELIEF_RETURN = math.radians(2) / 100
 # Pour no further than this from the slew axis [m]: at 0.76 the tilt joint keeps 13 degrees, at 0.78 none.
 MAX_POUR_REACH = 0.76
 SIDE_MARGIN = math.radians(2)  # a plan must also clear the pit and objects slewed this far to either side
@@ -56,6 +60,15 @@ PACE = 0.7
 # at most VALVE_RISE and closed at most VALVE_FALL per 10 ms tick, so the stick never jumps end to end.
 VALVE_GAIN, SLEW_GAIN, VALVE_RISE, VALVE_FALL = 1.2, 1.5, 0.02, 0.06
 
+# A bucket that comes up with less than this [ml] digs again instead of carrying it (a usual load is 370 to 1000), at
+# most REDIGS times a cycle.
+EMPTY_BELOW_ML, REDIGS = 150.0, 3
+# Parts of a cycle, for the training data: a failed scoop is left out from the moment the bucket enters the sand.
+STAGES = {"raise": "transit", "swing back": "transit", "reach": "transit", "approach": "transit",
+          "penetrate": "dig", "scoop": "dig", "curl": "dig", "lift": "dig"}  # the rest: "carry"
+# Drawn starts: bucket and arm this high over the rim where they are over the pit [m], above any heap.
+START_OVER_RIM = 0.22
+
 # Per-episode ranges: (low, high) drawn uniformly.
 RANGES = {
     # Away from (-) or towards (+) the pit, and sideways; the tracks stay on the robot platform and off the rim.
@@ -76,6 +89,9 @@ LIGHTS = ("/Environment/kattovalo_simple", "/Environment/kattovalo_key")
 
 def _wrap(angle):
     return (angle + math.pi) % (2 * math.pi) - math.pi
+
+
+_numbers = itertools.count()  # tells plans apart
 
 
 class AutoDig:
@@ -202,6 +218,7 @@ class AutoDig:
         self._raise = 1.0 if self.teeth(q + (0, 0.01, 0, 0))[0][2] > self.teeth(q)[0][2] else -1.0
         scoop = dict(self.phases)["scoop"]
         arm_in = np.sign(scoop[-1][2] - scoop[0][2]) or 1.0
+        self.dumps, self.number = dump is not None, next(_numbers)
         self._high, self._low = np.full(4, PACE), np.full(4, -PACE)
         (self._high if self._raise > 0 else self._low)[1] = self._raise
         (self._high if arm_in > 0 else self._low)[2] = arm_in
@@ -305,6 +322,8 @@ class AutoDig:
                                                  self._raise * self.lift_offset)
             opening = min(DEAD_VALVE + RELIEF_RAMP * (self._since - RELIEF_AFTER), RELIEF_VALVE)
             valves[1] = self._raise * opening
+        elif digging and self._since <= RELIEF_AFTER and self.lift_offset:
+            self.lift_offset = self._raise * max(abs(self.lift_offset) - RELIEF_RETURN * ticks, 0.0)
         return self._smooth(valves, ticks)
 
     def _smooth(self, valves, ticks):
@@ -362,6 +381,18 @@ def near_walls(points, clearance=WALL_CLEARANCE):
     return bool(np.any((points[:, 2] < clearance) & ~inside & ~outside))
 
 
+def bucket_grains(sand):
+    """Indices of the moving grains inside the bucket."""
+    from scene_sand import _CAVITY, HALF_WIDTH
+
+    soil = sand.soil
+    active = np.flatnonzero(soil.active)
+    local = (np.c_[soil.positions[active], np.ones(len(active))]
+             @ np.linalg.inv(np.asarray(sand.previous_transform)))[:, :3]
+    inside = (np.abs(local[:, 0]) <= HALF_WIDTH) & (local[:, 1:] @ _CAVITY[:, :2].T + _CAVITY[:, 2] <= 0).all(axis=1)
+    return active[inside]
+
+
 class DigExpert:
     """Command source for launch_3dgs: ``cycles`` dig, carry and pour cycles per episode, then a new scene.
 
@@ -382,6 +413,11 @@ class DigExpert:
         self.intensity = {path: stage.GetPrimAtPath(path).GetAttribute("inputs:intensity").Get() for path in LIGHTS}
         self.plan, self.cycle, self.steps, self.waiting = None, 0, None, True
         self.timeouts, self.stalls, self.reliefs, self.unclear_plans, self.result = [], 0, 0, 0, {}
+        # Extras for collection, off unless vary() is called; their own generator, so the scenes stay the same.
+        self.extra, self.starts, self.empties, self.collecting = np.random.default_rng((seed or 0, 99)), 0.0, 0.0, False
+        self.home = worker.motion.initial.copy()
+        self.redigs = self.tries = self.vanished = 0
+        self.vanish, self.segments, self.segment, self._of = None, [], None, None
         self.randomize()
 
     def _place(self, path, shift, yaw_deg):
@@ -441,6 +477,109 @@ class DigExpert:
             "container_yaw_deg": round(draw["container_yaw_deg"], 2), "lights": lights,
             "command_delay_ms": draw["command_delay_ticks"] * 10, "command_noise": round(draw["command_noise"], 4),
             "pace": PACE, "cycles": self.cycles}}
+        self._draw_start()
+
+    def vary(self, starts=0.0, empties=0.0):
+        """For collection: the share of episodes that start in a drawn pose, half of them with the bucket curled and
+        empty, and the share of cycles whose load vanishes on the way to the container, so that the expert shows going
+        back for more without a failed scoop being recorded. Episodes are then kept by segment (see _mark)."""
+        self.starts, self.empties, self.collecting = float(starts), float(empties), True
+        self._draw_start()
+
+    def _draw_start(self):
+        """The joint angles the next episode starts from: the saved pose, or a drawn one clear of everything."""
+        from scene_sand import BUCKET_PATH, CUT_EDGE, PIT_SIZE
+
+        motion = self.worker.motion
+        motion.initial = self.home.copy()
+        self.sampled["scene"]["start"] = "home"
+        if not self.starts or self.extra.random() >= self.starts or motion.contact is None:
+            return
+        low, high = self.rig.limits[1:, 0] + JOINT_MARGIN, self.rig.limits[1:, 1] - JOINT_MARGIN
+        curled = bool(self.extra.random() < 0.5)
+        base = self.rig.base[:3, 3]
+        towards = container_top(self.stage)[0] - base[:2]
+        bin_at = math.degrees(math.atan2(towards[1], towards[0]))
+        headings = sorted((-40.0, 40.0, bin_at + math.copysign(10, bin_at)))
+        for _ in range(400):
+            q = np.array((self.home[0] + self.extra.uniform(-math.pi, math.pi), *self.extra.uniform(low, high)))
+            if curled:
+                q[3] = self.rig.limits[3, 1] - self.extra.uniform(CURL_SHORT, math.radians(25))
+            matrix = self.rig.world_transforms(q)[BUCKET_PATH]
+            teeth = matrix[:3, :3] @ CUT_EDGE + matrix[:3, 3] - base
+            if not headings[0] <= math.degrees(math.atan2(teeth[1], teeth[0])) <= headings[-1]:
+                continue
+            points = list(motion.contact._points(q).values())
+            over = [basin[np.all(np.abs(basin[:, :2]) < PIT_SIZE / 2 + 0.03, axis=1), 2] for _, basin in points]
+            if any(len(z) and z.min() < START_OVER_RIM for z in over):
+                continue
+            if any(near_walls(basin) or motion.contact.obstacles.hits(world, world, OBJECT_CLEARANCE)
+                   for world, basin in points):
+                continue
+            motion.initial = q
+            self.sampled["scene"]["start"] = {"curled": curled, "joints_deg": np.degrees(q).round(1).tolist()}
+            return
+
+    def load_ml(self):
+        """Sand in the bucket [ml]."""
+        return float(self.sand.soil.volumes[bucket_grains(self.sand)].sum()) * 1e6
+
+    def _new_segment(self, stage, *, join=True, keep=True):
+        self.segments.append({"id": len(self.segments), "stage": stage, "join": join, "keep": keep})
+        self.segment = self.segments[-1]["id"]
+
+    def _spoil(self, plan, stages, why):
+        """Leave these stages of a plan out of the training data."""
+        for segment in self.segments:
+            if segment.get("plan") == plan.number and segment["stage"] in stages:
+                segment.update(keep=False, why=why)
+
+    def _mark(self, timeouts):
+        """Number the part of the cycle this command belongs to. Training keeps the parts with ``keep``; one that does
+        not ``join`` the part before it, or follows one left out, starts a training episode of its own."""
+        plan = self.plan
+        stage = "carry" if plan.done else STAGES.get(plan.phases[plan.phase][0], "carry")
+        if len(plan.timeouts) > timeouts and self.segments:
+            self.segments[-1].update(keep=False, why="timeout")
+        if self._of != (plan.number, stage):
+            self._of = plan.number, stage
+            self._new_segment(stage, join=not self._jumped, keep=not getattr(plan, "unclear", False))
+            self.segments[-1]["plan"] = plan.number
+            self._jumped = False
+
+    _jumped = False  # the sand changed between two frames, as no policy will ever see it do
+
+    def drive(self, position, ticks):
+        """The current plan's next command, planning when there is none and digging again after an empty scoop."""
+        if self.plan is None:
+            self.plan, self.tries = self._plan(), 0
+            self.vanish = None
+            if self.empties and self.extra.random() < self.empties:
+                self.vanish = str(self.extra.choice(("swing", "carry"))), int(self.extra.integers(0, 200))
+        plan = self.plan
+        name = plan.phases[plan.phase][0]
+        if name in ("swing", "carry") and plan.dumps:
+            if self._jumped or self.load_ml() < EMPTY_BELOW_ML:
+                if self.tries < REDIGS:
+                    if not self._jumped:
+                        self._spoil(plan, ("dig", "carry"), "came up empty")
+                    self.timeouts += plan.timeouts
+                    self.stalls, self.reliefs = self.stalls + plan.stalls, self.reliefs + plan.reliefs
+                    self.tries, self.redigs = self.tries + 1, self.redigs + 1
+                    self.plan = plan = self._plan()
+                elif self.segments and self.segments[-1]["keep"]:
+                    self._spoil(plan, ("dig", "carry"), "carried empty")
+            elif self.vanish and name == self.vanish[0] and plan.ticks >= self.vanish[1]:
+                soil = self.sand.soil
+                soil.active[bucket_grains(self.sand)] = 0  # as when grains settle into the bed, but nowhere
+                soil._upload_particles()
+                soil.version += 1
+                self.vanish, self._jumped, self.vanished = None, True, self.vanished + 1
+                return plan.command(position, ticks)  # this command still belongs to the image with the sand in it
+        timeouts = len(plan.timeouts)
+        command = plan.command(position, ticks)
+        self._mark(timeouts)
+        return command
 
     def container_ml(self):
         """Sand resting in the container plus grains above its floor footprint [ml]."""
@@ -486,6 +625,7 @@ class DigExpert:
         if fallback is None:
             raise RuntimeError("No reachable dig site in the pit")
         self.unclear_plans += 1
+        fallback.unclear = True
         return fallback
 
     def _collision_free(self, plan, height_at=None):
@@ -533,12 +673,12 @@ class DigExpert:
         if self.waiting:  # the first frame of an episode only resets the scene; plan on the new sand
             self.waiting = False
             self.start_ml = None
+            self.segments, self._of, self._jumped = [], None, False
+            self._new_segment("start")
             return np.zeros(4), False
-        if self.plan is None:
-            if self.start_ml is None:
-                self.start_ml = self.container_ml()
-            self.plan = self._plan()
-        command = self.plan.command(position, ticks)
+        if self.start_ml is None:
+            self.start_ml = self.container_ml()
+        command = self.drive(position, ticks)
         if not self.plan.done:
             return command, False
         self.timeouts += self.plan.timeouts
@@ -549,10 +689,15 @@ class DigExpert:
             return np.zeros(4), False
         poured = self.container_ml() - self.start_ml
         self.result = {"container_ml": round(poured, 1), "timeouts": self.timeouts, "stalls": self.stalls,
-                       "boom_reliefs": self.reliefs, "unclear_plans": self.unclear_plans}
+                       "boom_reliefs": self.reliefs, "unclear_plans": self.unclear_plans, "redigs": self.redigs,
+                       "vanished": self.vanished}
+        if self.collecting:
+            self.result["segments"] = [{k: v for k, v in s.items() if k != "plan"} for s in self.segments]
         # A cycle with no clear plan may have scraped a wall, so its episode is not kept either.
         clean = not self.timeouts and not self.unclear_plans
-        self.requests.append("keep" if poured > 50.0 * self.cycles and clean else "discard")
+        kept = any(s["keep"] and s["stage"] != "start" for s in self.segments) if self.collecting else clean
+        self.requests.append("keep" if poured > 50.0 * self.cycles and kept else "discard")
+        self.redigs = self.vanished = 0
         self.cycle, self.timeouts, self.stalls, self.reliefs, self.unclear_plans = 0, [], 0, 0, 0
         self.waiting = True
         self.randomize()

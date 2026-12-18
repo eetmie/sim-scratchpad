@@ -361,6 +361,8 @@ def parse_arguments(argv: list[str] | None = None):
                         help="Scripted collection: dig_expert.DigExpert digs, carries and pours CYCLES times per "
                              "episode on a fixed 30 Hz clock, then draws a new scene. Needs --ros and --mode gamepad.")
     parser.add_argument("--episodes", type=int, help="Stop after this many episodes (with --expert).")
+    parser.add_argument("--expert-variety", metavar="JSON",
+                        help="With --expert: DigExpert.vary settings, e.g. '{\"starts\": 0.5, \"empties\": 0.12}'.")
     parser.add_argument("--task", default="move the sand into the container",
                         help="Task text on each episode's start event, for the LeRobot dataset (gamepad mode).")
     parser.add_argument("--sand-seed", type=int,
@@ -615,7 +617,10 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
                     worker.motion.soil_gate.feedback.clock = lambda: worker.motion.steps * DT
                 expert = command_source = DigExpert(stage, joints, worker, sand, ros_frames.bridge.episode_requests,
                                                     cycles=args.expert, seed=args.sand_seed)
-                logger.info("Expert collection: %d cycles per episode, seed %d", args.expert, args.sand_seed)
+                if args.expert_variety:
+                    expert.vary(**json.loads(args.expert_variety))
+                logger.info("Expert collection: %d cycles per episode, seed %d, variety %s", args.expert, args.sand_seed,
+                            args.expert_variety)
             if floating:
                 from floating_base import FloatingArticulation
 
@@ -649,6 +654,8 @@ def main(argv: list[str] | None = None, *, command_source=None) -> None:
                 command, pose_reset = command_source() if command_source is not None else (None, False)
                 if expert is not None:  # published after the last frame's clock: the action paired with that frame
                     stream.wait()
+                    if expert.collecting:
+                        ros_frames.bridge.segment = expert.segment
                     ros_frames.bridge.publish_command(command)
                 requested = ros_frames.bridge.next_episode_request() if ros_frames is not None else None
                 if requested or pose_reset:  # the operator's keep/discard, or B/R in the Isaac window (a keep)

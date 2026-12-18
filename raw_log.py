@@ -179,6 +179,7 @@ class RawLog:
         self.episode_requests = collections.deque()
         self.map_reset_requested = threading.Event()  # never set: there is no reset service
         self.episode = self.last_stamp_ns = self.layout = None
+        self.segment = None  # the expert's number for the part of the cycle the next command belongs to
 
     def next_episode_request(self):
         return self.episode_requests.popleft() if self.episode_requests else None
@@ -187,7 +188,8 @@ class RawLog:
         pass
 
     def publish_command(self, valves):
-        self.writer.write("command", {"valves": [float(v) for v in valves]})
+        self.writer.write("command", {"valves": [float(v) for v in valves],
+                                      **({} if self.segment is None else {"segment": self.segment})})
 
     def publish_exposure(self, arrays, state, *, stamp_ns, episode, source_ns):
         if self.last_stamp_ns is not None and stamp_ns <= self.last_stamp_ns:

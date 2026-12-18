@@ -1,7 +1,7 @@
 {
  "training/scorecard.py": "127217f5734708aaff31067412ddeba625a410fba01078df6bbf5e5046f33fd1",
  "training/dig_test.py": "5b65663e03197cfdbab3635b969f179ab17e7881cc36e2370583f78d4f0480a6",
- "training/dig_test_rooms.py": "05d2d7ec4e48d3d68e9397e190816cb962e695e17a289ce20801a9082e3883fd",
+ "training/dig_test_rooms.py": "158a17db98a0eb182fc081e03e5376690af91fa87c942cf3bf8d6151e8a2fd9f",
  "training/mess.py": "5ac3cb54d51f6269cf850086e45f97c7912c63e786a0ace067703abd61ed8d15",
  "training/policy_server.py": "b48bd7abcafd0cfe32d85f8f779338c6dfd6c5647c7f4402bfbf6f01077ed170",
  "loop/eval.py": "c5662c432557b9f8a01c61f39996dccdbeb2db7979a2a64606f3b299e99d76be",
@@ -19,9 +19,9 @@
  "scene_sand.py": "ff971eb01250fb30a7382c18a38e30722204444428ed643d5ca73029c9eb5597",
  "sand_random.py": "ea56999158ef648e52e69ad60fc14b788fb398c99aa1322af8238f862a9d223b",
  "collect_batched.py": "87ea7a5d9316464280574d3a80ff0d5c57d5be2a5038ec2f6cdfb30dfa9c1784",
- "launch_3dgs.py": "46e9b74859ca744e0cbf6dcd0b00e9bb1c119a712529bb610ec9732fa704baa5",
- "dig_expert.py::DigExpert.randomize": "75847aba7ab607b67e860a6099a2d1db213785615e253fc118d3056456038393",
+ "launch_3dgs.py": "4e8fa35ac3b293ca25364b57db27ddd740061ac172fe448cdb7d3ee6d144d66e",
+ "dig_expert.py::DigExpert.randomize": "1e7eee1276e36066ad14270a19786645a7769849a31438bed292cbbee322c2e5",
  "dig_expert.py::DigExpert.container_ml": "091ae2a569c3f4d57c41274924a6c1ce7473b65af49df8860eb45268006adbd5",
- "dig_expert.py::DigExpert.__init__": "f8157aa046cb483dec7217a20623d2ea1ea703465d2f10b76bbd57300939a837",
+ "dig_expert.py::DigExpert.__init__": "67e9155350a8bf3139fad779f517821d5638d136c4377b09ee7870357fe1b6ea",
  "dig_expert.py::container_top": "1c926ea2eb581e562a3424057e18095fe3c0e39d1a8531dca2ac6c6864d3fe7f"
 }

@@ -70,12 +70,19 @@ def read_episodes(raw, robot_repo=None, fastdem=None, *, noise=None, noise_seed=
         raise ValueError(f"{raw} holds finished height maps, not depth: noise cannot be added to it")
     mapper = OfflineMapper(manifest, robot_repo, fastdem) if manifest["maps"] == "offline" else None
     limit = manifest["profile"]["height_color_limit_m"]
+    ends, number = {}, None  # how each episode ended; its record comes after its frames, so look ahead
+    for kind, meta, _ in read_records(raw / "frames.raw", decode=False):
+        if kind in ("episode", "close"):
+            if number is not None:
+                ends[number] = meta["event_info"]["end"]
+            number = meta.get("episode")
     records = read_records(raw / "frames.raw")
     following = None  # the "episode" record that ended the previous episode
 
     def frames(info):
         nonlocal following
-        frame = action = maps = joints = errors = control = None
+        frame = action = maps = joints = errors = control = part = None
+        info["parts"] = []  # each yielded frame's segment number (DigExpert._mark), or None
         info["controls"] = []  # who drove each yielded frame ("expert", "policy", or None in older recordings)
         if noise is not None:
             errors = EpisodeNoise(noise, noise_seed, raw, info["episode"], manifest)
@@ -85,13 +92,14 @@ def read_episodes(raw, robot_repo=None, fastdem=None, *, noise=None, noise_seed=
             # Without a command there is no action: only the last frame of a recording that was cut short.
             if frame is not None and maps is not None and action is not None:
                 info["controls"].append(control)
+                info["parts"].append(part)
                 return (frame[0], {**frame[1], **maps}, frame[2], action)
             return None
 
         for kind, meta, arrays in records:
             if kind == "command":
                 action = np.array([v * s for v, s in zip(meta["valves"], COMMAND_SIGN, strict=True)], dtype=np.float32)
-                control = (meta.get("control"), meta.get("trigger"))
+                control, part = (meta.get("control"), meta.get("trigger")), meta.get("segment")
             elif kind == "layout":
                 joints = [meta["joints"].index(name) for name in JOINTS]
                 info["joints"] = joints
@@ -129,7 +137,8 @@ def read_episodes(raw, robot_repo=None, fastdem=None, *, noise=None, noise_seed=
                 break
         while following is not None:
             info = {"source": str(raw.resolve()), "episode": following["episode"], "task": following["task"],
-                    "joints": following["joints"], "start": following["event_info"]["start"]}
+                    "joints": following["joints"], "start": following["event_info"]["start"],
+                    "segments": {s["id"]: s for s in ends.get(following["episode"], {}).get("segments", ())}}
             yield frames(info), info
     finally:
         if mapper is not None:
@@ -143,7 +152,7 @@ def features(images):
             "observation.state": dict(vector), "action": dict(vector)}
 
 
-SKIP = ("joints", "controls")  # info entries left out of sim_episodes.jsonl
+SKIP = ("joints", "controls", "parts", "segments")  # info entries left out of sim_episodes.jsonl
 
 
 def convert(recordings, root, repo_id, *, keep_all=False, robot_repo=None, fastdem=None, episodes=None,
@@ -170,7 +179,7 @@ def convert(recordings, root, repo_id, *, keep_all=False, robot_repo=None, fastd
                         dataset.clear_episode_buffer()
                     count = 0
 
-                before = len(kept)
+                before, segments, number, skipped = len(kept), info["segments"], None, 0
                 for index, (stamp, images, state, action) in enumerate(frames):
                     if expert_segments:
                         control, cause = info["controls"][-1] or (None, None)
@@ -179,6 +188,18 @@ def convert(recordings, root, repo_id, *, keep_all=False, robot_repo=None, fastd
                             continue
                         if count == 0:
                             first, trigger = index, cause
+                    elif segments:  # keep the good parts; a part left out, or a jump in the sand, splits the episode
+                        part = info["parts"][-1]
+                        segment = segments.get(part)
+                        if segment is None or not segment["keep"]:
+                            end_segment()
+                            number, skipped = None, skipped + 1
+                            continue
+                        if part != number and not segment["join"]:
+                            end_segment()
+                        number = part
+                        if count == 0:
+                            first, trigger = index, f"{segment['stage']} {part}"
                     if dataset is None:
                         fps = json.loads((Path(raw) / "manifest.json").read_text())["setup"]["ir_hz"]
                         # LeRobot's own video defaults (AV1, CRF 30, key frame every 2nd image: quick random access).
@@ -198,6 +219,14 @@ def convert(recordings, root, repo_id, *, keep_all=False, robot_repo=None, fastd
                     print(f"{Path(raw).name} episode {info['episode']}: "
                           f"{sum(1 for c in info['controls'] if c and c[0] == 'expert')} expert frames, "
                           f"{len(kept) - before} takeovers kept ({len(kept)} in all)", flush=True)
+                    if episodes and len(kept) >= episodes:
+                        return kept, total
+                    continue
+                if segments:
+                    end_segment()
+                    print(f"{Path(raw).name} episode {info['episode']}: {len(kept) - before} parts kept, {skipped} frames "
+                          f"left out, {info['result'].get('redigs')} dug again ({info['result'].get('vanished')} vanished "
+                          f"loads), {info['result'].get('container_ml')} ml", flush=True)
                     if episodes and len(kept) >= episodes:
                         return kept, total
                     continue
