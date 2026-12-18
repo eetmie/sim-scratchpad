@@ -8,6 +8,9 @@ One entry per iteration, newest last. Written before the runs (hypothesis, chang
 - Runs: expert_clean, expert_long, policy_long (cabin_arm), collect_takeover smoke test.
 - Known from before the loop (logs/dig_long): cabin_arm on the pit floor 14.9 % of 4-minute runs, 4 stalls over 6 s
   in 8 scenes; expert 0.5 %, none.
+- Video: logs/loop/videos/expert_it000_10x.mp4 (tools/auto_dig.py, seed 1, 10 min, 2 cycles per episode, the demo's
+  camera). 11 episodes, 540-1645 ml, no stalls; episode 3 discarded: carry and dump timed out with the bucket held at
+  the container's far rim, still holding sand (video 18-20 s).
 
 ## smoke tests of the takeover mode (2026-12-18, by the person's session, not loop iterations)
 On the 4-minute test scenes (seed 910000, episode 0 of rooms 0-3), so their takeover data is never trained on.
