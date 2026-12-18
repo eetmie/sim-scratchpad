@@ -20,6 +20,7 @@ from raw_log import read_records  # noqa: E402
 from scorecard import STUCK_S, from_recordings  # noqa: E402
 from dig_test import load as results  # noqa: E402
 
+REACHING = ("reach", "approach", "penetrate", "scoop")  # phases that may need the arm at full extension
 FLOOR_Z = -0.055  # teeth height [m, robot frame] counted as "on the pit floor"; the floor reads -0.061 (2026-12-18)
 DEPTH_HZ = 5
 
@@ -48,6 +49,20 @@ def summarize(run):
     takeovers = [t for k in keys for t in (test[k].get("takeovers") or [])]
     by = lambda field: {v: sum(t[field] == v for t in takeovers) for v in sorted({t[field] for t in takeovers})}  # noqa: E731
     settings = json.loads((run / "settings.json").read_text())
+    limits = None
+    if all("near_limit_s" in test[k] for k in keys):  # runs from before 2026-12-18 lack these
+        joints, phases, timeouts = {}, {}, {}
+        for k in keys:
+            for name, v in test[k]["near_limit_s"].items():
+                joints[name] = joints.get(name, 0) + v
+            for name, v in test[k]["near_limit_phase_s"].items():
+                phases[name] = phases.get(name, 0) + v
+            for name in test[k]["phase_timeouts"]:
+                timeouts[name] = timeouts.get(name, 0) + 1
+        limits = {"joint_s_per_min": {n: round(v / minutes, 2) for n, v in sorted(joints.items())},
+                  "phase_s_per_min": {n: round(v / minutes, 2) for n, v in sorted(phases.items(), key=lambda x: -x[1])},
+                  "outside_reaching_s_per_min": sum(v for n, v in phases.items() if n not in REACHING) / minutes,
+                  "phase_timeouts": timeouts}
     return {
         "run": str(run), "digger": settings.get("digger"), "scenes": len(keys),
         "ml": float(ml.mean()), "p10": float(np.sort(ml)[: max(1, len(ml) // 10)].mean()),
@@ -66,8 +81,12 @@ def summarize(run):
                       "by_trigger": by("trigger"), "by_outcome": by("outcome") if takeovers else {},
                       "expert_s": float(sum(t["end_s"] - t["start_s"] for t in takeovers))} if takeovers or
                      settings.get("takeover") is not None else None,
+        "end_stops": limits,
         "per_scene": {json.dumps(list(k)): {"ml": test[k]["container_ml"], "still_s": extra[k]["still_s"],
-                                            "floor_share": floor.get(k, (0, 0))[0]} for k in keys},
+                                            "floor_share": floor.get(k, (0, 0))[0],
+                                            **({"near_limit_s": sum(test[k]["near_limit_s"].values()),
+                                                "timeouts": len(test[k]["phase_timeouts"])} if limits else {})}
+                      for k in keys},
     }
 
 
@@ -75,7 +94,9 @@ def paired(a, b):
     """b minus a per scene, for the shared scenes: mean and standard error."""
     keys = sorted(a["per_scene"].keys() & b["per_scene"].keys())
     out = {}
-    for field in ("ml", "still_s", "floor_share"):
+    fields = [f for f in ("ml", "still_s", "floor_share", "near_limit_s", "timeouts")
+              if all(f in x["per_scene"][k] for x in (a, b) for k in keys)]
+    for field in fields:
         d = np.array([b["per_scene"][k][field] - a["per_scene"][k][field] for k in keys])
         out[field] = {"mean": float(d.mean()), "se": float(d.std(ddof=1) / np.sqrt(len(d))) if len(d) > 1 else None,
                       "scenes": len(keys)}
@@ -90,6 +111,11 @@ def markdown(s, against=None):
              f"- cycles/min {s['cycles_per_min']:.2f}, ml/cycle {s['ml_per_cycle']:.0f}, reversals/min "
              f"{s['reversals_per_min']:.1f}, small commands {100 * s['small_share']:.0f} %, valve travel "
              f"{s['travel_per_s']:.2f}/s, >3 Hz {100 * s['fast_share']:.1f} %, chunk step {s['chunk']:.2f}"]
+    if s["end_stops"]:
+        e = s["end_stops"]
+        lines.append(f"- near an end stop (within 3 deg), joint-seconds per minute: {e['joint_s_per_min']}; by phase "
+                     f"{e['phase_s_per_min']}; outside reaching {e['outside_reaching_s_per_min']:.2f} s/min; "
+                     f"phase timeouts {e['phase_timeouts'] or 'none'}")
     if s["takeovers"]:
         t = s["takeovers"]
         lines.append(f"- takeovers {t['count']} ({t['per_hour']:.0f}/h), by trigger {t['by_trigger']}, "

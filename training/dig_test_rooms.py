@@ -7,6 +7,7 @@ same ones. Runs in Isaac Lab's Python; settings come in DIG_TEST (JSON) so that 
 import json
 import os
 import sys
+from collections import Counter
 from multiprocessing.connection import Client
 from pathlib import Path
 
@@ -38,6 +39,7 @@ TAKEOVER = {"floor_m": 0.015, "floor_s": 1.5, "still_deg": 8.0, "stall_s": 4.0, 
             "floor_after": "curl", "stall_after": "raise", "empty_after": "curl"}
 PHASES = ("raise", "swing back", "reach", "approach", "penetrate", "scoop", "curl", "lift", "swing", "dump", "carry")
 TAKEOVER_ON = SETTINGS.get("takeover") is not None
+ARM_JOINTS, NEAR_LIMIT_DEG = ("lift", "tilt", "scoop"), 3.0  # time near end stops, per joint and side
 if isinstance(SETTINGS.get("takeover"), dict):
     unknown = set(SETTINGS["takeover"]) - set(TAKEOVER)
     if unknown:
@@ -135,6 +137,18 @@ def diggers(room):
             self.counted, self.plan, self.steps, self.cycle = self.counters(), None, None, 0
             self.still = self.longest_still = 0
             self.emptied = None
+            self.near_limit, self.near_phase, self.phase_timeouts = Counter(), Counter(), []
+
+        def count_near_limits(self):
+            """Frames with lift, tilt or scoop within NEAR_LIMIT_DEG of an end stop: per joint and side, and per phase
+            of the expert's plan when one is driving (the expert, or a takeover)."""
+            q = np.degrees(self.worker.motion.position[1:])
+            limits = np.degrees(self.rig.limits[1:])
+            near = [f"{name} low" for name, v, lo in zip(ARM_JOINTS, q, limits[:, 0]) if v < lo + NEAR_LIMIT_DEG]
+            near += [f"{name} high" for name, v, hi in zip(ARM_JOINTS, q, limits[:, 1]) if v > hi - NEAR_LIMIT_DEG]
+            self.near_limit.update(near)
+            if near and self.plan is not None and not self.plan.done:
+                self.near_phase[self.plan.phases[self.plan.phase][0]] += 1
 
         def __call__(self):
             if self.waiting:  # the first frame of an episode only resets the scene
@@ -151,6 +165,7 @@ def diggers(room):
                 return self.finish()
             if SETTINGS.get("empty_bucket"):
                 self.watch_bucket()
+            self.count_near_limits()
             self.frame += 1
             return np.clip(self.act(), -1, 1), False
 
@@ -208,6 +223,7 @@ def diggers(room):
                 self.plan = self._plan()
             command = self.plan.command(position, ticks)
             if self.plan.done:
+                self.phase_timeouts += self.plan.timeouts
                 self.plan, self.cycle = None, self.cycle + 1
             return command
 
@@ -218,7 +234,11 @@ def diggers(room):
                     "contact_s": contact / 100, "joint_limit_s": limit / 100, "longest_still_s": self.longest_still / FPS,
                     "soil": {k: round(float(v), 3) for k, v in self.sand.parameters.items()}, **self.sampled,
                     "mess": Latest.mess.draw if Latest.mess else None,
-                    "empty_bucket": self.emptied, "takeovers": getattr(self, "takeovers", None)}
+                    "empty_bucket": self.emptied, "takeovers": getattr(self, "takeovers", None),
+                    "near_limit_s": {k: round(v / FPS, 2) for k, v in sorted(self.near_limit.items())},
+                    "near_limit_phase_s": {k: round(v / FPS, 2) for k, v in sorted(self.near_phase.items())},
+                    "phase_timeouts": self.phase_timeouts + (list(self.plan.timeouts) if self.plan is not None
+                                                             and not TAKEOVER_ON else [])}
             with open(Path(SETTINGS["out"]) / f"room_{room}.jsonl", "a") as file:
                 file.write(json.dumps(line) + "\n")
             self.requests.append("keep")
