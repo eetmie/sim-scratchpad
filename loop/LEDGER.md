@@ -91,6 +91,13 @@ On the 4-minute test scenes (seed 910000, episode 0 of rooms 0-3), so their take
   - the empty bucket carried to the container in at most 2 of 20 scenes of expert_empty (18 of 20 before it001);
   - cycles per minute not lower by more than 0.1; no new stall over 6 s; carry and dump timeouts not more.
 - The sand itself changes in it003, so it002 is measured in the old sand, against it001.
+- Results (it001 -> it002; paired difference ± standard error):
+  - loads under 150 ml, seed-520000 session, 100 scoops each: 7 -> 0; under 300 ml 10 -> 6. Met. Scoops with a boom
+    relief: 37-323 ml (9 scoops) -> 283-647 ml (11 scoops). The re-dig was never needed, the boom's return was enough.
+  - empty bucket carried: 0 of 20 scenes (18 of 20 before it001), dug again in all 20. Met.
+  - sand: clean 988 -> 1009 ml (+21 ± 13), worst tenth 648 -> 674; long 4105 -> 4374 (+270 ± 180), worst 3228 -> 3200. Met.
+  - cycles/min 2.05 -> 2.00 and 2.31 -> 2.28; stalls over 6 s none; phase timeouts none. Met.
+- Verdict: KEEP, every criterion met. The person approved the two fixes before the runs.
 
 ## it003 (2026-12-18, supervised; a change to the sim's sand, not to the expert)
 - Person's note: "3. You can mimic the real demo commands, as they work irl?"

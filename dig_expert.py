@@ -97,7 +97,7 @@ _numbers = itertools.count()  # tells plans apart
 class AutoDig:
     """Follow a real scoop's teeth path below the local sand surface, then curl, lift, swing, pour and return."""
 
-    def __init__(self, rig, surface=None, *, azimuth=None, far=None, reach=0.09, depth=0.06, floor_clearance=0.012,
+    def __init__(self, rig, surface=None, *, azimuth=None, far=None, reach=0.09, depth=0.075, floor_clearance=0.012,
                  swing_deg=28.0, dump=None, carry_above=0.06, start=None, transit=None):
         """``surface(xy)`` gives the sand height; ``depth`` is the deepest cut below it [m].
 
