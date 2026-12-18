@@ -27,6 +27,10 @@ those of kaivuri_ir.json, with the values the ROS topics carry:
 Only successful episodes are kept (--all keeps every one). Frames before an episode's first own map are left out, so
 no frame shows the previous episode's sand. ``sim_episodes.jsonl`` in the dataset's meta directory says where each
 episode came from, with its sand draw and result.
+
+The recordings are free of sensor noise. --noise adds the real machine's joint, camera mount, depth and infrared errors
+(config/noise.json, or --noise FILE), drawn per episode and noted in ``sim_episodes.jsonl``. The episodes and their
+order stay the same, so clean and noisy datasets from the same recordings pair up.
 """
 
 import argparse
@@ -42,20 +46,24 @@ from offline_maps import OfflineMapper  # noqa: E402
 from raw_log import FORMATS, read_records  # noqa: E402
 from ros2.map_contract import height_image  # noqa: E402
 from ros2.sensors import COMMAND_SIGN  # noqa: E402
+from sensor_noise import DEFAULT, EpisodeNoise, load_config  # noqa: E402
 
 JOINTS = {"revolute_carriage": "slew", "revolute_lift": "lift", "revolute_tilt": "tilt", "revolute_tool": "scoop"}
 IMAGES = {"cabin": "ir_cabin", "arm": "ir_arm", "heightmap": "front_mm", "surround": "surround_mm"}
 
 
-def read_episodes(raw, robot_repo=None, fastdem=None):
+def read_episodes(raw, robot_repo=None, fastdem=None, *, noise=None, noise_seed=0):
     """Yield (frames, info) per episode; ``frames`` is a generator to exhaust before asking for the next episode.
 
     Each frame is (stamp_ns, images, state, action). ``info["result"]`` is there once the frames are exhausted.
+    ``noise`` is a sensor_noise configuration; each episode's draw is then in ``info["noise"]``.
     """
     raw = Path(raw)
     manifest = json.loads((raw / "manifest.json").read_text())
     if manifest["format"] not in FORMATS:
         raise ValueError(f"Recording format {manifest['format']} is not supported (expected one of {FORMATS})")
+    if noise is not None and manifest["maps"] != "offline":
+        raise ValueError(f"{raw} holds finished height maps, not depth: noise cannot be added to it")
     mapper = OfflineMapper(manifest, robot_repo, fastdem) if manifest["maps"] == "offline" else None
     limit = manifest["profile"]["height_color_limit_m"]
     records = read_records(raw / "frames.raw")
@@ -63,7 +71,10 @@ def read_episodes(raw, robot_repo=None, fastdem=None):
 
     def frames(info):
         nonlocal following
-        frame = action = maps = joints = None
+        frame = action = maps = joints = errors = None
+        if noise is not None:
+            errors = EpisodeNoise(noise, noise_seed, raw, info["episode"], manifest)
+            info["noise"] = errors.draw
 
         def finished():
             # Without a command there is no action: only the last frame of a recording that was cut short.
@@ -81,12 +92,17 @@ def read_episodes(raw, robot_repo=None, fastdem=None):
                 if done := finished():
                     yield done
                 joints = joints or info["joints"]
-                frame = (meta["stamp_ns"], {name: arrays[name] for name in ("ir_cabin", "ir_arm")},
-                         arrays["joints"][joints].astype(np.float32))
+                images, angles = {name: arrays[name] for name in ("ir_cabin", "ir_arm")}, arrays["joints"][joints]
+                if errors is not None:
+                    images = {name: errors.infrared_image(image) for name, image in images.items()}
+                    angles = angles + errors.joint_error(meta["stamp_ns"])
+                frame = (meta["stamp_ns"], images, angles.astype(np.float32))
                 action = None
-            elif kind in ("depth", "maps"):  # always of the exposure just read
+            elif kind == "maps" or (kind == "depth" and mapper is not None):  # always of the exposure just read
                 if meta["stamp_ns"] != frame[0]:
                     raise ValueError(f"{raw}: a map at {meta['stamp_ns']} does not belong to the image at {frame[0]}")
+                if errors is not None:
+                    meta, arrays = errors.mapper_input(meta, arrays)
                 new = mapper.update(meta, arrays) if kind == "depth" else arrays
                 maps = {name: height_image(new[name], limit) for name in ("front_mm", "surround_mm")}
             elif kind in ("episode", "close"):
@@ -120,7 +136,8 @@ def features(images):
             "observation.state": dict(vector), "action": dict(vector)}
 
 
-def convert(recordings, root, repo_id, *, keep_all=False, robot_repo=None, fastdem=None, episodes=None):
+def convert(recordings, root, repo_id, *, keep_all=False, robot_repo=None, fastdem=None, episodes=None,
+            noise=None, noise_seed=0):
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
     root, dataset, kept, total = Path(root), None, [], 0
@@ -128,7 +145,7 @@ def convert(recordings, root, repo_id, *, keep_all=False, robot_repo=None, fastd
         raise FileExistsError(f"{root} exists already, not overwriting")
     try:
         for raw in recordings:
-            for frames, info in read_episodes(raw, robot_repo, fastdem):
+            for frames, info in read_episodes(raw, robot_repo, fastdem, noise=noise, noise_seed=noise_seed):
                 count, started = 0, time.monotonic()
                 for stamp, images, state, action in frames:
                     if dataset is None:
@@ -176,13 +193,17 @@ def main():
     parser.add_argument("--repo-id", required=True, help="Dataset name, e.g. local/sand_v1; nothing is uploaded")
     parser.add_argument("--all", action="store_true", help="Also keep unsuccessful episodes")
     parser.add_argument("--episodes", type=int, help="Stop after this many")
+    parser.add_argument("--noise", type=Path, nargs="?", const=DEFAULT, metavar="FILE",
+                        help="Add the real machine's sensor noise, set by config/noise.json or the settings FILE changes")
+    parser.add_argument("--noise-seed", type=int, default=0, help="Another seed draws other noise (default: 0)")
     parser.add_argument("--robot-repo", type=Path, help="kaivuriprokkis checkout; default: the one recorded with")
     parser.add_argument("--fastdem", type=Path, help="FastDEM executable")
     args = parser.parse_args()
     args.raw = [path for path in args.raw if path.is_dir()]  # env_* also matches the rooms' log files
     started = time.monotonic()
     kept, total = convert(args.raw, args.root, args.repo_id, keep_all=args.all, robot_repo=args.robot_repo,
-                          fastdem=args.fastdem, episodes=args.episodes)
+                          fastdem=args.fastdem, episodes=args.episodes,
+                          noise=load_config(args.noise) if args.noise else None, noise_seed=args.noise_seed)
     print(f"{len(kept)} episodes, {total} frames in {time.monotonic() - started:.0f} s: {args.root}")
 
 

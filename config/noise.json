@@ -1,0 +1,13 @@
+{
+  "clean_fraction": 0.15,
+  "joint_offset_deg": {"slew": 0.2, "lift": 0.2, "tilt": 0.2, "scoop": 0.2},
+  "joint_noise_deg": {"slew": 0.0015, "lift": 0.004, "tilt": 0.004, "scoop": 0.004},
+  "joint_noise_seconds": 0.25,
+  "slew_drift_deg_s": 0.003,
+  "mount_rotation_deg": 0.15,
+  "mount_shift_mm": 1.0,
+  "image_scale": [0.5, 3.0],
+  "depth": true,
+  "depth_dropout": [0.0, 0.06],
+  "infrared": true
+}

@@ -1,0 +1,69 @@
+"""Train one ACT variant with LeRobot's own training loop, on unpacked frames.
+
+    uv run python train.py cabin_arm --out ../logs/act/cabin_arm [--steps 100000] [any lerobot-train option]
+
+The last 10 % of the episodes are held out: "eval_loss" is the mean absolute error of the predicted actions on them, in
+standard deviations. Checkpoints are ordinary LeRobot ones; ``pretrained_model_ema`` has the averaged weights.
+Nothing is uploaded. ``--policy.type=act_extras`` adds the options of configuration_act_extras.py.
+"""
+
+import argparse
+import math
+import os
+import sys
+from pathlib import Path
+
+os.environ["HF_HUB_OFFLINE"] = "1"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from inputs import VARIANTS  # noqa: E402
+
+HELD_OUT, HELD_OUT_STRIDE = 0.1, 15
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                     allow_abbrev=False)
+    parser.add_argument("variant", choices=VARIANTS)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--dataset", type=Path, default=Path("/data/datasets/sand_splat_01/lerobot"))
+    parser.add_argument("--frames", type=Path, default=Path(__file__).resolve().parents[1] / "logs/frames/sand_splat_01")
+    parser.add_argument("--change-images", action="store_true", help="Random image changes, see image_changes.py")
+    parser.add_argument("--steps", type=int, default=100_000)
+    args, extra = parser.parse_known_args()
+
+    import configuration_act_extras  # noqa: F401, adds --policy.type=act_extras
+    import torch
+    from frames_dataset import FrameDataset, variant_metadata
+    from lerobot.datasets.dataset_metadata import LeRobotDatasetMetadata
+    from lerobot.scripts import lerobot_train
+    from lerobot.utils.constants import IMAGENET_STATS
+
+    images = VARIANTS[args.variant]
+
+    def datasets(cfg):
+        meta = variant_metadata(LeRobotDatasetMetadata(cfg.dataset.repo_id, root=args.dataset), images)
+        for key in meta.camera_keys:
+            for name, values in IMAGENET_STATS.items():
+                meta.stats[key][name] = torch.tensor(values, dtype=torch.float32)
+        train = meta.total_episodes - math.ceil(meta.total_episodes * HELD_OUT)
+        chunk = cfg.policy.chunk_size
+        return (FrameDataset(meta, args.frames, images, range(train), chunk, change=args.change_images),
+                FrameDataset(meta, args.frames, images, range(train, meta.total_episodes), chunk, HELD_OUT_STRIDE))
+
+    lerobot_train.make_train_eval_datasets = datasets
+    options = {
+        "dataset.repo_id": "local/sand_splat_01", "dataset.root": args.dataset, "dataset.eval_split": HELD_OUT,
+        "policy.type": "act", "policy.push_to_hub": "false", "policy.device": "cuda",
+        "policy.chunk_size": 50, "policy.n_action_steps": 15,
+        "policy.optimizer_lr": 3e-5, "policy.optimizer_lr_backbone": 3e-5,
+        "batch_size": 32, "steps": args.steps, "num_workers": 4, "accelerator.mixed_precision": "bf16",
+        "ema.type": "warmup", "eval_steps": 5000, "save_freq": 20_000, "log_freq": 500, "env_eval_freq": 0,
+        "trackio.enable": "false", "output_dir": args.out.resolve(), "job_name": args.variant,
+    }
+    given = {option.split("=")[0].lstrip("-") for option in extra}
+    sys.argv = ["lerobot-train", *(f"--{k}={v}" for k, v in options.items() if k not in given), *extra]
+    lerobot_train.main()
+
+
+if __name__ == "__main__":
+    main()

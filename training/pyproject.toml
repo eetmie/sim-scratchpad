@@ -1,0 +1,20 @@
+[project]
+name = "excavator-act"
+version = "0.1.0"
+description = "ACT policies on the simulated excavator dataset, trained with LeRobot"
+requires-python = "==3.12.*"
+dependencies = ["lerobot[training]==0.7.1", "torch==2.11.0", "torchvision==0.26.0", "av>=15,<16", "opencv-python-headless",
+                # for the tools that read raw recordings
+                "zstandard==0.25.0", "scipy", "threadpoolctl", "pyyaml"]
+
+[tool.uv]
+package = false
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu130" }
+torchvision = { index = "pytorch-cu130" }
