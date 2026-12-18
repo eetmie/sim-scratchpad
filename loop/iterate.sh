@@ -23,7 +23,7 @@ Mode: $mode. Your iteration id: $id. Today: $(date +%F)." \
   --allowedTools "Read" "Glob" "Grep" \
     "Edit(dig_expert.py)" "Edit(loop/LEDGER.md)" "Edit(loop/takeover.json)" "Edit(loop/tools/**)" \
     "Write(loop/proposals/**)" "Write(loop/tools/**)" "Write(loop/takeover.json)" \
-    "Bash(python3 loop/check_locked.py)" "Bash(python3 loop/queue.py *)" \
+    "Bash(python3 loop/check_locked.py)" "Bash(python3 loop/enqueue.py *)" \
     "Bash(training/.venv/bin/python loop/report.py *)" "Bash(training/.venv/bin/python loop/tools/*)" \
     "Bash(git status*)" "Bash(git diff*)" "Bash(git log*)" "Bash(git show*)" "Bash(git add *)" \
     "Bash(git commit *)" "Bash(git revert --no-edit *)" \

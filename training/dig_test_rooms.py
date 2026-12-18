@@ -28,18 +28,24 @@ JOINTS = ("revolute_carriage", "revolute_lift", "revolute_tilt", "revolute_tool"
 #   floor: the teeth stay within FLOOR_M of the pit floor while every joint keeps inside STILL_DEG for FLOOR_S;
 #   stall: every joint keeps inside STILL_DEG for STALL_S while the policy commands beyond DEADZONE most of that time;
 #   empty: the bucket leaves the sand holding under EMPTY_ML and then swings AWAY_DEG with it.
-# floor and stall: the expert only raises the boom out of the sand (its plan's "raise"), then hands back; empty: it
-# digs again and hands back once the bucket lifts its new load. Command records carry who drove ("control"), so only
+# The expert drives its plan from where the bucket is and hands back after the phase FLOOR_AFTER, STALL_AFTER or
+# EMPTY_AFTER names: "raise" = only boom up out of the sand; "curl" = a new scoop, handed back as the load lifts
+# (if the plan has no such phase, after the whole plan). Command records carry who drove ("control"), so only
 # the expert's frames go into training (raw_to_lerobot.py --expert-segments). No new takeover for COOLDOWN_S after a
 # hand-back, at most MAX_PER_SCENE per scene, and a takeover ends after MAX_S whatever happens.
 TAKEOVER = {"floor_m": 0.015, "floor_s": 1.5, "still_deg": 8.0, "stall_s": 4.0, "deadzone": 0.3, "empty_ml": 100.0,
-            "away_deg": 30.0, "cooldown_s": 2.0, "max_per_scene": 12, "max_s": 25.0}
+            "away_deg": 30.0, "cooldown_s": 2.0, "max_per_scene": 12, "max_s": 25.0,
+            "floor_after": "raise", "stall_after": "raise", "empty_after": "curl"}
+PHASES = ("raise", "swing back", "reach", "approach", "penetrate", "scoop", "curl", "lift", "swing", "dump", "carry")
 TAKEOVER_ON = SETTINGS.get("takeover") is not None
 if isinstance(SETTINGS.get("takeover"), dict):
     unknown = set(SETTINGS["takeover"]) - set(TAKEOVER)
     if unknown:
         raise ValueError(f"Unknown takeover settings: {sorted(unknown)}")
     TAKEOVER.update(SETTINGS["takeover"])
+    for key in ("floor_after", "stall_after", "empty_after"):
+        if TAKEOVER[key] not in PHASES:
+            raise ValueError(f"takeover {key} {TAKEOVER[key]!r}: one of {', '.join(PHASES)}")
 
 
 class Latest:
@@ -309,8 +315,8 @@ def diggers(room):
                 except RuntimeError:  # no reachable dig site
                     return self.hand_back("no plan")
             names = [name for name, _ in self.plan.phases]
-            # floor and stall: hand back once past "raise" (phase 0); empty: once the new load lifts
-            end = names.index("lift") if taken["trigger"] == "empty" and "lift" in names else 1
+            after = TAKEOVER[taken["trigger"] + "_after"]
+            end = names.index(after) + 1 if after in names else len(names)
             if self.plan.done or self.plan.phase >= end:
                 return self.hand_back("done")
             if self.frame - taken["start_frame"] > TAKEOVER["max_s"] * FPS:

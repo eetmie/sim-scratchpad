@@ -170,6 +170,7 @@ def convert(recordings, root, repo_id, *, keep_all=False, robot_repo=None, fastd
                         dataset.clear_episode_buffer()
                     count = 0
 
+                before = len(kept)
                 for index, (stamp, images, state, action) in enumerate(frames):
                     if expert_segments:
                         control, cause = info["controls"][-1] or (None, None)
@@ -193,7 +194,6 @@ def convert(recordings, root, repo_id, *, keep_all=False, robot_repo=None, fastd
                                           for name, key in IMAGES.items()}})
                     count += 1
                 if expert_segments:
-                    before = len(kept)
                     end_segment()
                     print(f"{Path(raw).name} episode {info['episode']}: "
                           f"{sum(1 for c in info['controls'] if c and c[0] == 'expert')} expert frames, "

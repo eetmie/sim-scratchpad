@@ -1,8 +1,8 @@
 """The only way the loop adds work: test suites through eval.py, and the next iteration. Nothing else gets queued.
 
-    python3 loop/queue.py eval SUITE NAME [--digger CHECKPOINT] [--episodes N --seed S]
-    python3 loop/queue.py iterate
-    python3 loop/queue.py show
+    python3 loop/enqueue.py eval SUITE NAME [--digger CHECKPOINT] [--episodes N --seed S]
+    python3 loop/enqueue.py iterate
+    python3 loop/enqueue.py show
 
 Lines go to logs/loop/queue.txt, which training/run_queue.sh works through (started by the person running the loop).
 """

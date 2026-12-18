@@ -25,8 +25,8 @@ you know comes from the files below. Work only inside this repository (the loop 
    error), and what you expect.
 8. Commit only the files you changed: `git add <files> && git commit -m "loop <id>: <change>"`.
 9. Mode `supervised`: write the proposal to `loop/proposals/<id>.md` (the ledger entry plus the diff summary) and end;
-   the person queues it. Mode `unattended`: queue the suites with `python3 loop/queue.py eval ...` and then
-   `python3 loop/queue.py iterate`, and end.
+   the person queues it. Mode `unattended`: queue the suites with `python3 loop/enqueue.py eval ...` and then
+   `python3 loop/enqueue.py iterate`, and end.
 
 ## Never
 - Change a locked part, the seeds, or the suites; run the held-out suites; weaken a keep rule after the fact.
