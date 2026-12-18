@@ -1,7 +1,7 @@
 {
  "training/scorecard.py": "127217f5734708aaff31067412ddeba625a410fba01078df6bbf5e5046f33fd1",
  "training/dig_test.py": "5b65663e03197cfdbab3635b969f179ab17e7881cc36e2370583f78d4f0480a6",
- "training/dig_test_rooms.py": "d8552cceeab06f8e2dc7532be2b11232e7d1960e1b61352c0d2b618ea769d37a",
+ "training/dig_test_rooms.py": "b8da00f061276a199aa9e349492a71e9b9ee0745335262b77260145ec2997f37",
  "training/mess.py": "5ac3cb54d51f6269cf850086e45f97c7912c63e786a0ace067703abd61ed8d15",
  "training/policy_server.py": "b48bd7abcafd0cfe32d85f8f779338c6dfd6c5647c7f4402bfbf6f01077ed170",
  "loop/eval.py": "ce278ad61d90a33283a1c3c3c5ee1b1a02cc2b0d2d48371dbeea06f6732fc31f",

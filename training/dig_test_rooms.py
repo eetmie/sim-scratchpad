@@ -35,7 +35,7 @@ JOINTS = ("revolute_carriage", "revolute_lift", "revolute_tilt", "revolute_tool"
 # hand-back, at most MAX_PER_SCENE per scene, and a takeover ends after MAX_S whatever happens.
 TAKEOVER = {"floor_m": 0.015, "floor_s": 1.5, "still_deg": 8.0, "stall_s": 4.0, "deadzone": 0.3, "empty_ml": 100.0,
             "away_deg": 30.0, "cooldown_s": 2.0, "max_per_scene": 12, "max_s": 25.0,
-            "floor_after": "raise", "stall_after": "raise", "empty_after": "curl"}
+            "floor_after": "curl", "stall_after": "raise", "empty_after": "curl"}
 PHASES = ("raise", "swing back", "reach", "approach", "penetrate", "scoop", "curl", "lift", "swing", "dump", "carry")
 TAKEOVER_ON = SETTINGS.get("takeover") is not None
 if isinstance(SETTINGS.get("takeover"), dict):
