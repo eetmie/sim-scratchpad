@@ -28,6 +28,10 @@ Only successful episodes are kept (--all keeps every one). Frames before an epis
 no frame shows the previous episode's sand. ``sim_episodes.jsonl`` in the dataset's meta directory says where each
 episode came from, with its sand draw and result.
 
+--expert-segments keeps only the frames the expert drove in a --takeover test (dig_test.py), each takeover as an
+episode of its own (at least --min-frames long), whatever the scene's result: HG-DAgger data, never the policy's
+own frames. ``sim_episodes.jsonl`` then also has the segment's first frame and its trigger.
+
 The recordings are free of sensor noise. --noise adds the real machine's joint, camera mount, depth and infrared errors
 (config/noise.json, or --noise FILE), drawn per episode and noted in ``sim_episodes.jsonl``. The episodes and their
 order stay the same, so clean and noisy datasets from the same recordings pair up.
@@ -71,7 +75,8 @@ def read_episodes(raw, robot_repo=None, fastdem=None, *, noise=None, noise_seed=
 
     def frames(info):
         nonlocal following
-        frame = action = maps = joints = errors = None
+        frame = action = maps = joints = errors = control = None
+        info["controls"] = []  # who drove each yielded frame ("expert", "policy", or None in older recordings)
         if noise is not None:
             errors = EpisodeNoise(noise, noise_seed, raw, info["episode"], manifest)
             info["noise"] = errors.draw
@@ -79,12 +84,14 @@ def read_episodes(raw, robot_repo=None, fastdem=None, *, noise=None, noise_seed=
         def finished():
             # Without a command there is no action: only the last frame of a recording that was cut short.
             if frame is not None and maps is not None and action is not None:
+                info["controls"].append(control)
                 return (frame[0], {**frame[1], **maps}, frame[2], action)
             return None
 
         for kind, meta, arrays in records:
             if kind == "command":
                 action = np.array([v * s for v, s in zip(meta["valves"], COMMAND_SIGN, strict=True)], dtype=np.float32)
+                control = (meta.get("control"), meta.get("trigger"))
             elif kind == "layout":
                 joints = [meta["joints"].index(name) for name in JOINTS]
                 info["joints"] = joints
@@ -97,7 +104,7 @@ def read_episodes(raw, robot_repo=None, fastdem=None, *, noise=None, noise_seed=
                     images = {name: errors.infrared_image(image) for name, image in images.items()}
                     angles = angles + errors.joint_error(meta["stamp_ns"])
                 frame = (meta["stamp_ns"], images, angles.astype(np.float32))
-                action = None
+                action = control = None
             elif kind == "maps" or (kind == "depth" and mapper is not None):  # always of the exposure just read
                 if meta["stamp_ns"] != frame[0]:
                     raise ValueError(f"{raw}: a map at {meta['stamp_ns']} does not belong to the image at {frame[0]}")
@@ -136,8 +143,11 @@ def features(images):
             "observation.state": dict(vector), "action": dict(vector)}
 
 
+SKIP = ("joints", "controls")  # info entries left out of sim_episodes.jsonl
+
+
 def convert(recordings, root, repo_id, *, keep_all=False, robot_repo=None, fastdem=None, episodes=None,
-            noise=None, noise_seed=0):
+            noise=None, noise_seed=0, expert_segments=False, min_frames=10):
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
     root, dataset, kept, total = Path(root), None, [], 0
@@ -146,8 +156,28 @@ def convert(recordings, root, repo_id, *, keep_all=False, robot_repo=None, fastd
     try:
         for raw in recordings:
             for frames, info in read_episodes(raw, robot_repo, fastdem, noise=noise, noise_seed=noise_seed):
-                count, started = 0, time.monotonic()
-                for stamp, images, state, action in frames:
+                count, started, first, trigger = 0, time.monotonic(), None, None
+
+                def end_segment():
+                    """--expert-segments: keep the takeover just ended if it is long enough."""
+                    nonlocal count, total
+                    if count >= min_frames:
+                        dataset.save_episode()
+                        kept.append({"episode_index": len(kept), "frames": count, "first_frame": first,
+                                     "trigger": trigger, **{k: v for k, v in info.items() if k not in SKIP}})
+                        total += count
+                    elif count:
+                        dataset.clear_episode_buffer()
+                    count = 0
+
+                for index, (stamp, images, state, action) in enumerate(frames):
+                    if expert_segments:
+                        control, cause = info["controls"][-1] or (None, None)
+                        if control != "expert":
+                            end_segment()
+                            continue
+                        if count == 0:
+                            first, trigger = index, cause
                     if dataset is None:
                         fps = json.loads((Path(raw) / "manifest.json").read_text())["setup"]["ir_hz"]
                         # LeRobot's own video defaults (AV1, CRF 30, key frame every 2nd image: quick random access).
@@ -162,12 +192,22 @@ def convert(recordings, root, repo_id, *, keep_all=False, robot_repo=None, fastd
                                        **{f"observation.images.{name}": np.repeat(images[key][..., None], 3, axis=2)
                                           for name, key in IMAGES.items()}})
                     count += 1
+                if expert_segments:
+                    before = len(kept)
+                    end_segment()
+                    print(f"{Path(raw).name} episode {info['episode']}: "
+                          f"{sum(1 for c in info['controls'] if c and c[0] == 'expert')} expert frames, "
+                          f"{len(kept) - before} takeovers kept ({len(kept)} in all)", flush=True)
+                    if episodes and len(kept) >= episodes:
+                        return kept, total
+                    continue
                 success = bool(info["result"].get("success"))
                 if not count:
                     continue
                 if success or keep_all:
                     dataset.save_episode()
-                    kept.append({"episode_index": len(kept), "frames": count, **{k: v for k, v in info.items() if k != "joints"}})
+                    kept.append({"episode_index": len(kept), "frames": count,
+                                 **{k: v for k, v in info.items() if k not in SKIP}})
                     total += count
                 else:
                     dataset.clear_episode_buffer()
@@ -182,7 +222,8 @@ def convert(recordings, root, repo_id, *, keep_all=False, robot_repo=None, fastd
             with open(root / "meta/sim_episodes.jsonl", "w") as file:
                 file.writelines(json.dumps(line) + "\n" for line in kept)
     if not kept:
-        raise ValueError("No successful episode in these recordings")
+        raise ValueError("No expert segment in these recordings" if expert_segments
+                         else "No successful episode in these recordings")
     return kept, total
 
 
@@ -198,12 +239,16 @@ def main():
     parser.add_argument("--noise-seed", type=int, default=0, help="Another seed draws other noise (default: 0)")
     parser.add_argument("--robot-repo", type=Path, help="kaivuriprokkis checkout; default: the one recorded with")
     parser.add_argument("--fastdem", type=Path, help="FastDEM executable")
+    parser.add_argument("--expert-segments", action="store_true",
+                        help="Keep only the expert's takeovers of a --takeover test, one episode each")
+    parser.add_argument("--min-frames", type=int, default=10, help="Shortest takeover kept (--expert-segments)")
     args = parser.parse_args()
     args.raw = [path for path in args.raw if path.is_dir()]  # env_* also matches the rooms' log files
     started = time.monotonic()
     kept, total = convert(args.raw, args.root, args.repo_id, keep_all=args.all, robot_repo=args.robot_repo,
                           fastdem=args.fastdem, episodes=args.episodes,
-                          noise=load_config(args.noise) if args.noise else None, noise_seed=args.noise_seed)
+                          noise=load_config(args.noise) if args.noise else None, noise_seed=args.noise_seed,
+                          expert_segments=args.expert_segments, min_frames=args.min_frames)
     print(f"{len(kept)} episodes, {total} frames in {time.monotonic() - started:.0f} s: {args.root}")
 
 

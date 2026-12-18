@@ -1,0 +1,32 @@
+# Parts of the repository the loop may not change. Changing any stops every run (check_locked.py).
+# Only the person running the loop updates this list and the hashes (check_locked.py --record).
+
+# Judging: how a run is scored, the test scenes and their seeds
+training/scorecard.py
+training/dig_test.py
+training/dig_test_rooms.py
+training/mess.py
+training/policy_server.py
+loop/eval.py
+loop/report.py
+loop/suites.json
+loop/check_locked.py
+loop/locked.txt
+
+# The loop's rules and its goal (the person's to change)
+loop/PROMPT.md
+loop/OBJECTIVE.md
+loop/iterate.sh
+
+# The simulated world: physics, hydraulics, sand, scene
+hydraulic_motion.py
+scene_sand.py
+sand_random.py
+collect_batched.py
+launch_3dgs.py
+
+# The expert's scene setup and measurements (its planning stays open)
+dig_expert.py::DigExpert.randomize
+dig_expert.py::DigExpert.container_ml
+dig_expert.py::DigExpert.__init__
+dig_expert.py::container_top

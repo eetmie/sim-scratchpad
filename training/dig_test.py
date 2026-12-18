@@ -62,7 +62,8 @@ def run(args):
     socket = None if expert else tempfile.mktemp(prefix="act-", suffix=".sock")
     settings = {"digger": args.digger, "out": str(out), "socket": socket, "seconds": args.seconds,
                 "execute": args.execute, "seed": args.seed, "envs": args.envs, "episodes": args.episodes,
-                "messy": args.messy, "empty_bucket": args.empty_bucket}
+                "messy": args.messy, "empty_bucket": args.empty_bucket,
+                "takeover": None if args.takeover is None else json.loads(Path(args.takeover).read_text()) if args.takeover else {}}
     server = None
     maps = False
     environment = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"} | {"DIG_TEST": json.dumps(settings)}
@@ -119,6 +120,9 @@ def main():
                         help=f"Sensor errors and changed views, see mess.py; all parts, or some of {', '.join(MESS)}")
     parser.add_argument("--empty-bucket", action="store_true",
                         help="Once per scene the first load vanishes; were the bucket filled again, or carried empty?")
+    parser.add_argument("--takeover", nargs="?", const="", metavar="JSON",
+                        help="The expert takes over when the policy is stuck or carries an empty bucket (HG-DAgger data); "
+                             "TAKEOVER in dig_test_rooms.py, changed by the values in JSON if given")
     parser.add_argument("--isaac-python", type=Path, default=ROOT.parents[1] / ".venv/bin/python")
     args = parser.parse_args()
     if not args.messy and "--messy" in sys.argv:

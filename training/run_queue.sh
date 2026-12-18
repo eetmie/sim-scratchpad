@@ -12,6 +12,7 @@ while true; do
     name=${entry%%$'\t'*}; command=${entry#*$'\t'}
     echo "$(date '+%F %H:%M') $name started" >> "$folder/queue.log"
     bash -c "$command" > "$folder/$name.log" 2>&1
-    echo "$(date '+%F %H:%M') $name ended with code $?" >> "$folder/queue.log"
+    code=$?
+    echo "$(date '+%F %H:%M') $name ended with code $code" >> "$folder/queue.log"
 done
 echo "$(date '+%F %H:%M') queue finished" >> "$folder/queue.log"

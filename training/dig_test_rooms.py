@@ -24,12 +24,29 @@ FPS = 30
 EMPTY = {"after_s": 2.0, "load_ml": 150.0, "clear_m": 0.03, "sweep_s": 0.5, "watch_s": 20.0, "reload_ml": 100.0,
          "away_deg": 45.0}
 JOINTS = ("revolute_carriage", "revolute_lift", "revolute_tilt", "revolute_tool")
+# --takeover (HG-DAgger with the scripted expert): the policy digs; the expert takes over when
+#   floor: the teeth stay within FLOOR_M of the pit floor while every joint keeps inside STILL_DEG for FLOOR_S;
+#   stall: every joint keeps inside STILL_DEG for STALL_S while the policy commands beyond DEADZONE most of that time;
+#   empty: the bucket leaves the sand holding under EMPTY_ML and then swings AWAY_DEG with it.
+# floor and stall: the expert only raises the boom out of the sand (its plan's "raise"), then hands back; empty: it
+# digs again and hands back once the bucket lifts its new load. Command records carry who drove ("control"), so only
+# the expert's frames go into training (raw_to_lerobot.py --expert-segments). No new takeover for COOLDOWN_S after a
+# hand-back, at most MAX_PER_SCENE per scene, and a takeover ends after MAX_S whatever happens.
+TAKEOVER = {"floor_m": 0.015, "floor_s": 1.5, "still_deg": 8.0, "stall_s": 4.0, "deadzone": 0.3, "empty_ml": 100.0,
+            "away_deg": 30.0, "cooldown_s": 2.0, "max_per_scene": 12, "max_s": 25.0}
+TAKEOVER_ON = SETTINGS.get("takeover") is not None
+if isinstance(SETTINGS.get("takeover"), dict):
+    unknown = set(SETTINGS["takeover"]) - set(TAKEOVER)
+    if unknown:
+        raise ValueError(f"Unknown takeover settings: {sorted(unknown)}")
+    TAKEOVER.update(SETTINGS["takeover"])
 
 
 class Latest:
     """What the last camera frame showed. Filled by the hooks below, in each room's process."""
 
     views = mapping = joints = maps = mess = None
+    control, trigger = "expert", None  # who drives the command being recorded (--takeover)
 
 
 def hook_observations():
@@ -71,6 +88,13 @@ def hook_observations():
         clear(mapping)
         Latest.maps = None
 
+    import raw_log
+
+    def new_publish_command(log, valves):  # the command record also says who drove
+        log.writer.write("command", {"valves": [float(v) for v in valves], "control": Latest.control,
+                                     "trigger": Latest.trigger})
+
+    raw_log.RawLog.publish_command = new_publish_command
     ir_views.IRViews.read, viewer_scene.ViewerScene.sample = new_read, new_sample
     depth_mapping.DepthMapping.__init__ = new_create
     depth_mapping.DepthMapping.map_robot, depth_mapping.DepthMapping.clear = new_map_robot, new_clear
@@ -188,7 +212,7 @@ def diggers(room):
                     "contact_s": contact / 100, "joint_limit_s": limit / 100, "longest_still_s": self.longest_still / FPS,
                     "soil": {k: round(float(v), 3) for k, v in self.sand.parameters.items()}, **self.sampled,
                     "mess": Latest.mess.draw if Latest.mess else None,
-                    "empty_bucket": self.emptied}
+                    "empty_bucket": self.emptied, "takeovers": getattr(self, "takeovers", None)}
             with open(Path(SETTINGS["out"]) / f"room_{room}.jsonl", "a") as file:
                 file.write(json.dumps(line) + "\n")
             self.requests.append("keep")
@@ -205,8 +229,106 @@ def diggers(room):
         def begin(self):
             super().begin()
             self.chunk = ()
+            Latest.control, Latest.trigger = "policy", None
+            if TAKEOVER_ON:
+                from collections import deque
+
+                from scene_sand import DEPTH, PIT_CENTER, rim_height
+
+                self.floor = float(rim_height(PIT_CENTER)) - DEPTH
+                span = int(max(TAKEOVER["stall_s"], TAKEOVER["floor_s"]) * FPS)
+                self.history, self.pressing = deque(maxlen=span), deque(maxlen=span)
+                self.takeovers, self.taken, self.cooldown, self.near_floor = [], None, 0, 0
+                self.in_sand, self.left, self.load = False, None, 0.0
+
+        def finish(self):
+            if TAKEOVER_ON and self.taken is not None:
+                self.hand_back("scene ended")
+            return super().finish()
 
         def act(self):
+            if not TAKEOVER_ON:
+                return self.policy_command()
+            self.watch()
+            self.cooldown -= 1
+            if self.taken is None and self.cooldown <= 0 and len(self.takeovers) < TAKEOVER["max_per_scene"]:
+                trigger = self.trouble()
+                if trigger:
+                    self.taken = {"trigger": trigger, "start_s": round(self.frame / FPS, 2), "start_frame": self.frame,
+                                  "load_ml": round(self.load, 1), "above_floor_m": round(self.teeth_z() - self.floor, 3)}
+                    self.plan = self.steps = None
+                    Latest.control, Latest.trigger = "expert", trigger
+            if self.taken is not None and (command := self.expert_command()) is not None:
+                return command
+            command = self.policy_command()
+            self.pressing.append(bool(np.any(np.abs(command[1:]) > TAKEOVER["deadzone"])))
+            return command
+
+        def teeth_z(self):
+            from scene_sand import BUCKET_PATH, CUT_EDGE
+
+            matrix = self.rig.world_transforms(self.worker.motion.position)[BUCKET_PATH]
+            return float((matrix[:3, :3] @ CUT_EDGE + matrix[:3, 3])[2])
+
+        def watch(self):
+            """Joint history, time near the pit floor, and whether the bucket last left the sand (nearly) empty."""
+            q = np.degrees(self.worker.motion.position)
+            self.history.append(q)
+            self.near_floor = self.near_floor + 1 if self.teeth_z() < self.floor + TAKEOVER["floor_m"] else 0
+            if self.frame % 3 == 0:  # the grain count is the costly part
+                ids, clear = self.bucket_grains()
+                self.load = float(self.sand.soil.volumes[ids].sum()) * 1e6
+                if not clear:
+                    self.in_sand, self.left = True, None
+                elif self.in_sand:
+                    self.in_sand, self.left = False, (q[0] if self.load < TAKEOVER["empty_ml"] else None)
+
+        def trouble(self):
+            history = np.array(self.history)
+
+            def still(seconds):
+                frames = int(seconds * FPS)
+                return len(history) >= frames and np.ptp(history[-frames:], axis=0).max() < TAKEOVER["still_deg"]
+
+            if self.near_floor >= TAKEOVER["floor_s"] * FPS and still(TAKEOVER["floor_s"]):
+                return "floor"
+            frames = int(TAKEOVER["stall_s"] * FPS)
+            if still(TAKEOVER["stall_s"]) and len(self.pressing) >= frames and np.mean(self.pressing) > 0.5:
+                return "stall"
+            if self.left is not None and self.load < TAKEOVER["empty_ml"] and \
+                    abs(history[-1][0] - self.left) >= TAKEOVER["away_deg"]:
+                return "empty"
+            return None
+
+        def expert_command(self):
+            """The expert's next command, or None once it hands back (the policy drives that frame)."""
+            taken = self.taken
+            if self.plan is None:
+                try:
+                    self.plan = self._plan()
+                except RuntimeError:  # no reachable dig site
+                    return self.hand_back("no plan")
+            names = [name for name, _ in self.plan.phases]
+            # floor and stall: hand back once past "raise" (phase 0); empty: once the new load lifts
+            end = names.index("lift") if taken["trigger"] == "empty" and "lift" in names else 1
+            if self.plan.done or self.plan.phase >= end:
+                return self.hand_back("done")
+            if self.frame - taken["start_frame"] > TAKEOVER["max_s"] * FPS:
+                return self.hand_back("timeout")
+            return TimedDigger.act(self)
+
+        def hand_back(self, outcome):
+            taken = self.taken
+            taken.update(end_s=round(self.frame / FPS, 2), outcome=outcome, end_load_ml=round(self.load, 1))
+            self.takeovers.append(taken)
+            self.taken = self.plan = self.steps = None
+            self.chunk, self.cooldown, self.near_floor, self.left = (), int(TAKEOVER["cooldown_s"] * FPS), 0, None
+            self.history.clear()
+            self.pressing.clear()
+            Latest.control, Latest.trigger = "policy", None
+            return None
+
+        def policy_command(self):
             """The next action of the chunk; a new chunk from the last frame every ``execute`` frames."""
             if len(self.chunk) == 0:
                 if Latest.mapping.wait_for_map:
