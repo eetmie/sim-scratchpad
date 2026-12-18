@@ -112,6 +112,12 @@ On the 4-minute test scenes (seed 910000, episode 0 of rooms 0-3), so their take
 - Keep rule, all of: the expert in the new sand has no stall over 6 s, at most 2 phase timeouts in expert_clean +
   expert_long, and a worst-tenth load per scene of at least 80 % of it002's in both suites.
 - Tried before the runs: seed 521000, 14 minutes: 34 scoops of 308-819 ml, no stalls, 2 reliefs.
+- Results (it002 in the old sand -> it003; paired difference ± standard error):
+  - no stall over 6 s, no phase timeout in either suite. Met.
+  - worst tenth: clean 674 -> 654 ml (97 %), long 3200 -> 3122 (98 %). Met (limit 80 %).
+  - for the record: sand clean 1009 -> 996 (-13 ± 9), long 4374 -> 4130 (-244 ± 110); cycles/min 2.00 -> 2.00 and
+    2.28 -> 2.19; pit floor 0.3 and 0.6 % of the time.
+- Verdict: KEEP, every criterion met. New baseline for all later runs.
 
 ## it004 (2026-12-18, supervised; a deeper cut)
 - Person's note, after the weak-scoop video: "Doesnt look bad at all, though could go little deeper".
@@ -128,3 +134,10 @@ On the 4-minute test scenes (seed 910000, episode 0 of rooms 0-3), so their take
 - Keep rule, all of, against it003 (same sand): sand mean higher by more than the paired standard error in expert_clean
   and expert_long; no new stall over 6 s; phase timeouts at most 2 more; bucket on the pit floor at most 1.0 % of the
   time; cycles per minute not lower by more than 0.15.
+- Results (it003 -> it004, same sand; paired difference ± standard error):
+  - sand: clean 996 -> 1146 ml (+150 ± 17), worst tenth 654 -> 771; long 4130 -> 4674 (+543 ± 90), worst 3122 -> 3186. Met.
+  - stalls over 6 s none, phase timeouts none. Met.
+  - pit floor: clean 0.3 -> 0.4 %, long 0.6 -> 0.8 % of the time, longest 3 s. Met (limit 1.0 %).
+  - cycles/min 2.00 -> 2.00 and 2.19 -> 2.16. Met.
+- Verdict: KEEP, every criterion met. Video for the person: logs/loop/videos/expert_it004_10x.mp4 (seed 2, 4-scoop
+  episodes, drawn starts, vanishing loads; 5 whole episodes kept, no timeouts). Collection waits for the person's yes.
