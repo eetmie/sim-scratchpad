@@ -46,7 +46,7 @@ def main():
     if args.what == "iterate":
         add("iterate", f"cd {shlex.quote(str(ROOT))} && loop/iterate.sh")
         return 0
-    suites = json.loads((LOOP / "suites.json").read_text())
+    suites = json.loads((ROOT / json.loads((LOOP / "task.json").read_text())["suites"]).read_text())
     if args.suite not in suites or args.suite.startswith("_") or suites[args.suite].get("final_only"):
         parser.error(f"{args.suite} is not a suite the loop may queue")
     if not re.fullmatch(r"it\d{3}[a-z0-9_]*", args.name):
@@ -54,6 +54,8 @@ def main():
     if args.digger and not (args.digger == "expert" or (Path(args.digger) / "config.json").exists()):
         parser.error(f"{args.digger} is not a pretrained_model folder")
     words = ["python3", str(LOOP / "eval.py"), args.suite, args.name]
+    if args.digger and args.digger != "expert":
+        args.digger = str(Path(args.digger).resolve())  # the queue runs from training/
     for flag in ("digger", "episodes", "seed"):
         if getattr(args, flag) is not None:
             words += [f"--{flag}", str(getattr(args, flag))]

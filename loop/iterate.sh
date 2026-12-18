@@ -16,13 +16,18 @@ if [ "$today" -ge "${LOOP_PER_DAY:-16}" ]; then echo "daily limit reached ($toda
 n=$(find logs/loop/iterations -name 'it*.log' | wc -l)
 id=$(printf "it%03d" $((n + 1)))
 echo "$(date '+%F %T') $id ($mode)"
+# Edit and Write rights: the loop's own notes, plus what loop/task.json lists as editable (a folder: anything in it).
+mapfile -t editable < <(python3 -c '
+import json
+for path in json.load(open("loop/task.json"))["editable"]:
+    pattern = path + "**" if path.endswith("/") else path
+    print(f"Edit({pattern})"); print(f"Write({pattern})")')
 claude -p "$(cat loop/PROMPT.md)
 
 Mode: $mode. Your iteration id: $id. Today: $(date +%F)." \
   --permission-mode dontAsk --no-session-persistence --output-format text --max-budget-usd "${LOOP_BUDGET_USD:-5}" \
   --allowedTools "Read" "Glob" "Grep" \
-    "Edit(dig_expert.py)" "Edit(loop/LEDGER.md)" "Edit(loop/takeover.json)" "Edit(loop/tools/**)" \
-    "Write(loop/proposals/**)" "Write(loop/tools/**)" "Write(loop/takeover.json)" \
+    "Edit(loop/LEDGER.md)" "Write(loop/proposals/**)" "${editable[@]}" \
     "Bash(python3 loop/check_locked.py)" "Bash(python3 loop/enqueue.py *)" \
     "Bash(training/.venv/bin/python loop/report.py *)" "Bash(training/.venv/bin/python loop/tools/*)" \
     "Bash(git status*)" "Bash(git diff*)" "Bash(git log*)" "Bash(git show*)" "Bash(git add *)" \

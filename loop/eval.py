@@ -2,7 +2,7 @@
 
     python3 loop/eval.py SUITE NAME [--digger CHECKPOINT] [--episodes N --seed S] [--final]
 
-Results go to logs/loop/results/NAME/SUITE, never into an existing folder. Refuses to run when a locked part changed
+The test runner, report, suites and seeds come from loop/task.json. Results go to logs/loop/results/NAME/SUITE. Refuses to run when a locked part changed
 (check_locked.py), runs the held-out suites only with --final, and never collects on a test seed.
 """
 
@@ -14,9 +14,13 @@ from pathlib import Path
 
 LOOP = Path(__file__).resolve().parent
 ROOT = LOOP.parent
-TRAINING = ROOT / "training"
-PYTHON = TRAINING / ".venv/bin/python"
-TEST_SEEDS = {900000, 910000, 930000, 940000}
+TASK = json.loads((LOOP / "task.json").read_text())
+PYTHON = ROOT / TASK["test"]["python"]
+
+
+def test_seed(seed):
+    """True for a seed whose scenes belong to a test (each test seed covers a block of scene seeds)."""
+    return any(start <= seed < start + TASK["seed_block"] for start in TASK["test_seeds"])
 
 
 def main():
@@ -30,7 +34,7 @@ def main():
     args = parser.parse_args()
     if subprocess.run([sys.executable, str(LOOP / "check_locked.py")]).returncode:
         return 1
-    suites = json.loads((LOOP / "suites.json").read_text())
+    suites = json.loads((ROOT / TASK["suites"]).read_text())
     if args.suite not in suites or args.suite.startswith("_"):
         parser.error(f"unknown suite {args.suite}; one of {', '.join(k for k in suites if not k.startswith('_'))}")
     suite = suites[args.suite]
@@ -51,17 +55,18 @@ def main():
                 parser.error(f"{args.suite} needs --{word.lower()}")
             word = str(values[word])
         command.append(str(ROOT / word) if word.startswith("loop/") else word)
-    if args.suite.startswith("collect") and args.seed in TEST_SEEDS | {s + k for s in TEST_SEEDS for k in range(1, 100)}:
-        parser.error("collection must not use a test seed")
+    if args.suite.startswith("collect") and (args.seed < TASK["collect_seed_min"] or test_seed(args.seed)):
+        parser.error(f"collection seeds start at {TASK['collect_seed_min']} and never touch a test seed")
     out = ROOT / "logs/loop/results" / args.name / args.suite
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out.parent / f"{args.suite}.log", "w") as log:
-        code = subprocess.run([str(PYTHON), "dig_test.py", digger, "--out", str(out), *command], cwd=TRAINING,
+        code = subprocess.run([str(PYTHON), TASK["test"]["script"], digger, TASK["test"]["out_flag"], str(out), *command],
+                              cwd=ROOT / TASK["test"]["cwd"],
                               stdout=log, stderr=subprocess.STDOUT).returncode
     if code:
         print(f"dig_test failed ({code}); see {out.parent / (args.suite + '.log')}", file=sys.stderr)
         return code
-    return subprocess.run([str(PYTHON), str(LOOP / "report.py"), str(out)]).returncode
+    return subprocess.run([str(PYTHON), str(ROOT / TASK["report"]), str(out)]).returncode
 
 
 if __name__ == "__main__":

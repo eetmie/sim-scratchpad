@@ -1,0 +1,12 @@
+{
+  "_comment": "What the loop works on. The loop scripts read everything task-specific from here; another task replaces this file, its suites, its report and its locked list. Only the person edits it.",
+  "task": "Dig sand from the pit and pour it into the container: lab-scale excavator in Isaac Sim, scripted expert, ACT policies with expert takeovers",
+  "editable": ["dig_expert.py", "loop/takeover.json", "loop/tools/"],
+  "test": {"python": "training/.venv/bin/python", "cwd": "training", "script": "dig_test.py", "out_flag": "--out"},
+  "report": "loop/report.py",
+  "suites": "loop/suites.json",
+  "locked": "loop/locked.txt",
+  "test_seeds": [900000, 910000, 930000, 940000],
+  "seed_block": 100,
+  "collect_seed_min": 500000
+}

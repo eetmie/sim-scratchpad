@@ -1,21 +1,23 @@
 # Objective of the loop
 
-status: draft
+status: pilot
 
-(The loop runs unattended only when the line above reads `status: approved`. Only the person changes this file.)
+(pilot: supervised iterations only, each change approved by the person before its runs. The loop runs unattended
+only when the line above reads `status: approved`. Only the person changes this file.)
 
 ## Goal
 An expert, and takeover data from it, that teach ACT policies to dig robustly and in a way that carries over to the
 real machine. Not the most sand in the sim: the sim's sand is a randomized load gate on a learned valve model, and an
 expert tuned only for sand would learn the sim's gaps (tilt drag in sand is too weak in sim, 0.84 vs 0.67 of free speed).
 
-## Open question: what the reference is (to decide before unattended runs)
-A. Mimic the human drive (`/data/datasets/human-driving-demo001`, 5 takes, 8.9 min, ~25 cycles) motion by motion.
-B. Optimize robustness and efficiency, kept inside the human's range on measured style statistics.
-C. Optimize efficiency and robustness only.
-Draft choice: B (see the Desktop findings file for the reasoning).
+## Reference (decided by the person, 2026-12-18): B
+Optimize robustness and efficiency, kept inside the human's range on measured style statistics
+(`/data/datasets/human-driving-demo001`, 5 takes, 8.9 min, ~25 cycles). Not chosen: A, mimic the human drive motion by
+motion (too little data, and the sim's weak tilt drag would play copied motions out differently); C, efficiency and
+robustness alone (would learn the sim's gaps). Worth copying outright: the human's stuck release (pulse the scoop
+while pushing, then lift).
 
-## How a change is judged (draft, for B)
+## How a change is judged
 Primary, each on its suite, paired per scene against the current best:
 - robustness: stalls over 6 s, time on the pit floor, takeovers per hour (policy suites), empty bucket re-dug
 - sand: mean and worst tenth (`p10`); a change may not lower either beyond its paired standard error

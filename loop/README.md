@@ -16,3 +16,7 @@ queue the next runs. The deterministic part (runs, metrics) is code; the diagnos
 
 Start the queue: `training/run_queue.sh logs/loop/queue.txt` (background), then `python3 loop/enqueue.py iterate`.
 Stop: a line `STOP` in NOTES.md, or `END` as the queue's next line.
+
+Limits of the guard: the tool list and the locked hashes catch mistakes and drift, not a determined agent. A helper
+script in `loop/tools/` runs as ordinary Python, so the real protection is that every change is committed, judged
+by locked code on hashed files, and reviewed in the ledger. For stronger isolation run iterations in a sandbox.

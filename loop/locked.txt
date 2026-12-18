@@ -12,6 +12,9 @@ loop/report.py
 loop/suites.json
 loop/check_locked.py
 loop/locked.txt
+loop/task.json
+loop/enqueue.py
+training/run_queue.sh
 
 # The loop's rules and its goal (the person's to change)
 loop/PROMPT.md
