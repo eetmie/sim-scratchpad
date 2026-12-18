@@ -26,3 +26,33 @@ On the 4-minute test scenes (seed 910000, episode 0 of rooms 0-3), so their take
   Converter: 13 episodes, 4688 frames. Only 4 scenes and one run (sand +382 ± 300 paired), but the counts are clear.
   Decision: floor_after defaults to "curl". stall_after stays "raise" until a stall takeover has been seen (a stalled
   bucket may be loaded).
+
+## it001 (2026-12-18, supervised; the person asked for both changes after watching the it000 video)
+- Person's notes: "ep3 does indeed hit the container edge. setup dump to be bit higher. Also, try to avoid joint
+  extremes (sometimes they are needed), e.g. ep5 the expert avoid touching the sand pile by driving the links to their
+  end stops. no need to do that there. I do understand that the reaching needs full arm extension!"
+- Hypotheses: (1) the carry and pour sit 0.10 m over the container top, and the real path sags below the planned one
+  (joints arrive at different times), so with the container shifted or turned the bucket meets the far rim; 4 cm more
+  height clears it. (2) Over a tall pile the transit height comes from the highest sand anywhere in the pit, and the
+  boom-only raise with the arm still out from the pour asks for more than the joints have, so they go to their stops.
+- Measured on it000 (seed 1, 10 min): bucket on its curl stop for 58-72 % of lift, swing and carry; in episode 5's reach
+  the boom sits at its top stop 3.4 s and the arm at full extension 3.8 s. That dig site is the pile itself, so the
+  hover (pile top + 7 cm = 0.28 m over the rim) is what asks for full extension, not sand elsewhere in the pit:
+  hypothesis 2 was wrong about the pit-wide maximum, right about the boom-only raise.
+- Change (dig_expert.py, one commit, three edits the person's notes ask for): POUR_ABOVE 0.10 -> 0.14 m; transit poses
+  keep 6 deg from the stops, lowering the hover to no less than 2 cm over the sand along the cut, and the boom-only
+  raise stops 6 deg short; the curl stops 4 deg short of the bucket's stop (the human sits a few degrees off it).
+- Looked at before the runs: seed 1 up to episode 6 with the change (episode 3 kept, no timeouts). So the seed-1
+  session is not independent evidence; the two suites are. The curl edit alone moves the "within 3 deg" count, so
+  read the end-stop numbers per joint.
+- The first it000 runs were cut off by a session restart (32 of 40 scenes, results/it000_interrupted); both rerun.
+- Suites: expert_clean, expert_long (against it000 of the same suites), joint_extremes seed 1 (10 min) against
+  it000, and a 10x video of seed 1 for the person.
+- Keep rule, all of:
+  - carry and dump phase timeouts fewer than it000 in expert_clean + expert_long + the seed-1 session together;
+  - time near an end stop outside the reaching phases (reach, approach, penetrate, scoop) at most half of it000's,
+    in expert_clean and expert_long;
+  - sand mean and worst tenth not lower than it000 by more than the paired standard error, in both suites;
+  - cycles per minute not lower by more than 0.1; reversals per minute stay within 30-45; no new stall over 6 s;
+    contact and end-stop-pressing seconds not higher by more than their paired standard error.
+- Expected: carry and dump timeouts go to zero; transit and pour time near the stops falls sharply; sand about the same.

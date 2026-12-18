@@ -19,7 +19,8 @@ REAL_SCOOP = ((0.035, 0.92, 36), (0.06, 0.76, 26), (0.10, 0.73, 15), (0.14, 0.67
               (0.21, 0.57, -6), (0.255, 0.38, -15), (0.27, 0.13, -25))
 SCOOP_LENGTH = REAL_SCOOP[-1][0]
 BUCKET_HALF_WIDTH = 0.04
-POUR_ABOVE = 0.10  # teeth above the container's top while the full bucket is carried over it [m]
+POUR_ABOVE = 0.14  # teeth above the container's top while the full bucket is carried over it [m]; at 0.10 the
+# sagging real path met the far rim of a shifted, turned container (loop it001)
 # The teeth stop this far beyond the container's centre [m]: sand leaves the bucket while it is still opening,
 # nearer the machine, so aiming the teeth at the centre dropped it at the near wall.
 POUR_BEYOND = 0.08
@@ -41,6 +42,12 @@ CARRY_ABOVE = (0.06, 0.10, 0.14, 0.18)  # teeth over the pour height while carry
 TRANSIT_ABOVE, SAND_CLEARANCE = 0.07, 0.01
 # The boom always rises at least this much first [m]: after a pour the open bucket hangs just over the container.
 RAISE_AT_LEAST = 0.06
+# Transit poses keep this far from the joint stops [rad]: over a tall heap the hover over the dig start comes down
+# instead, to no less than TRANSIT_LOW over the sand along the cut [m], and the boom-only raise stops short. Brushing
+# the heap beats driving the links to their stops; reaching a far dig start may still need the arm fully out.
+JOINT_MARGIN, TRANSIT_LOW = math.radians(6), 0.02
+# The curl stops this short of the bucket's end stop [rad]: the human operator holds a load a few degrees off it.
+CURL_SHORT = math.radians(4)
 TRANSIT = ("raise", "swing back", "reach")
 # One working speed for every episode, so a policy learns one tempo: the largest valve opening, except full stick
 # for boom up and arm in, the digging strokes.
@@ -130,7 +137,7 @@ class AutoDig:
         # raise the boom, swing, open the bucket, and go back to the start.
         limits = rig.limits
         curl = guess.copy()
-        curl[3] = min(curl[3] + math.radians(self.teeth(curl)[1] + 75), limits[3, 1])
+        curl[3] = max(curl[3], min(curl[3] + math.radians(self.teeth(curl)[1] + 75), limits[3, 1] - CURL_SHORT))
         lift = curl.copy()
         carry = rim + 0.20 if dump is None else dump[1] + POUR_ABOVE + carry_above
         lift[1] = least_squares(lambda boom: self.teeth(np.array((lift[0], boom[0], *lift[2:])))[0][2] - carry,
@@ -166,10 +173,20 @@ class AutoDig:
             # the dig start; the approach then comes straight down onto the cut.
             high = max(rim if transit is None else transit, peak) + TRANSIT_ABOVE
             q = np.asarray(start, dtype=float).copy()
+            probe, _ = self._solve((far, high, 55, 0), q)
+            if not self._clear_of_stops(probe):  # come in lower, as far as the sand along the cut allows
+                for height in np.linspace(high, peak + TRANSIT_LOW, 6)[1:]:
+                    lower, lower_error = self._solve((far, height, 55, 0), q)
+                    if lower_error < 0.01 and self._clear_of_stops(lower):
+                        high = height
+                        break
             lead = []
             rise = max(high, self.teeth(q)[0][2] + RAISE_AT_LEAST)
-            q[1] = least_squares(lambda boom: self.teeth(np.array((q[0], boom[0], *q[2:])))[0][2] - rise,
-                                 q[1], bounds=(limits[1, 0], limits[1, 1])).x[0]
+            low, top = limits[1, 0] + JOINT_MARGIN, limits[1, 1] - JOINT_MARGIN
+            boom = least_squares(lambda boom: self.teeth(np.array((q[0], boom[0], *q[2:])))[0][2] - rise,
+                                 np.clip(q[1], low, top), bounds=(low, top)).x[0]
+            if self.teeth(np.array((q[0], boom, *q[2:])))[0][2] > self.teeth(q)[0][2]:  # never lower in a raise
+                q[1] = boom
             lead.append(("raise", [q.copy()]))
             if abs(q[0] - self._slew0) > math.radians(3):
                 q[0] = self._slew0
@@ -189,6 +206,11 @@ class AutoDig:
         (self._high if self._raise > 0 else self._low)[1] = self._raise
         (self._high if arm_in > 0 else self._low)[2] = arm_in
         self.reset()
+
+    def _clear_of_stops(self, pose, margin=JOINT_MARGIN):
+        """Whether boom, arm and bucket all keep ``margin`` [rad] from their end stops."""
+        limits = self.rig.limits[1:]
+        return bool(np.all(pose[1:] > limits[:, 0] + margin) and np.all(pose[1:] < limits[:, 1] - margin))
 
     def teeth(self, position):
         """World position of the cutting edge and its floor angle below horizontal [deg]."""
