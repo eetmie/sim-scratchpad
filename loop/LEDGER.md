@@ -56,3 +56,15 @@ On the 4-minute test scenes (seed 910000, episode 0 of rooms 0-3), so their take
   - cycles per minute not lower by more than 0.1; reversals per minute stay within 30-45; no new stall over 6 s;
     contact and end-stop-pressing seconds not higher by more than their paired standard error.
 - Expected: carry and dump timeouts go to zero; transit and pour time near the stops falls sharply; sand about the same.
+- Results (it000 -> it001; paired difference ± standard error):
+  - carry and dump timeouts, suites + seed-1 session: 4 -> 0. Met.
+  - near an end stop outside reaching: clean 12.27 -> 1.05 s/min, long 11.02 -> 0.90. Met. Most of it is the curl edit
+    (scoop high 11.4 -> 0.9), which by design parks the bucket just outside the 3 deg count; independent of that, the
+    boom near its top stop fell 1.43 -> 0.12 s/min (clean) and pressing an end stop fell 0.6 -> 0.0 s and 2.1 -> 0.1 s.
+  - sand: clean 955 -> 988 ml (+33 ± 27), worst tenth 605 -> 648; long 4067 -> 4105 (+38 ± 130), worst 3277 -> 3228. Met.
+  - cycles/min: clean -0.050, long -0.094 (limit -0.1). Met, barely. Reversals 42.1 and 41.1; stalls over 6 s 2 -> 0.
+  - contact: clean -0.57 ± 0.41 s; long +0.026 ± 0.025 s. NOT met to the letter, by 0.0014 s (one scene, 0.2 s in 4 min).
+- Verdict: one criterion missed by a hair, so the rule as written does not say keep; for the person to decide.
+- Unexplained: the seed-1 end-stop session's episode 4 poured 251 ml (it000: 889; the same episode in the video: 946).
+  Runs of one seed are not identical, so single episodes do not compare.
+- Video: logs/loop/videos/expert_it001_10x.mp4, 12 episodes, all kept, no timeouts.
