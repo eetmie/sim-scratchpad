@@ -148,7 +148,7 @@ On the 4-minute test scenes (seed 910000, episode 0 of rooms 0-3), so their take
 - Results against old_noisy_changed (same sand, same scenes; paired difference ± standard error):
   - sand: clean 976 -> 1093 (+118 ± 44), messy 990 -> 1122 (+132 ± 50), long 3692 -> 4541 (+849 ± 220).
   - worst tenth: clean 567 -> 303, messy 456 -> 179, long 2255 -> 2889.
-  - empty bucket dug again: 1 of 18 -> 19 of 19.
+  - empty bucket dug again: 1 of 20 -> 19 of 19 (one scene never got a first load).
   - stalls over 6 s (clean, messy, long, empty): 1, 2, 0, 3 -> 4, 4, 1, 3. Pit floor time, clean: 1.5 -> 3.9 %.
 - Diagnosis (stall_poses.py, stall_sheet.py): 11 of 12 stalls are a loaded bucket with the teeth on the pit floor, lift
   about -12 deg, tilt commanded in, boom not raised. About 5 separate layouts; clean, messy and empty share theirs.
