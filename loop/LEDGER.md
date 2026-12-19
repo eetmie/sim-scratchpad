@@ -179,3 +179,25 @@ On the 4-minute test scenes (seed 910000, episode 0 of rooms 0-3), so their take
 - Also seen, not addressed: 6 pauses of 6-24 s in the air (0.5 % of the time) with all valves in the dead zone, mostly
   just over the sand or at the start. No takeover trigger covers them (the stall trigger needs a command past the dead
   zone).
+- Results (2026-12-20; v2_cabin_arm -> v3_cabin_arm, same scenes; paired difference ± standard error). Training 1 h 52 min,
+  held-out loss 0.1355 -> 0.1293.
+  - stalls over 6 s (clean, messy, long, empty): 4, 4, 1, 3 -> 3, 5, 0, 3, so 12 -> 11. NOT met (limit 6).
+  - worst tenth: clean 303 -> 607, messy 179 -> 504. Met (567 and 456).
+  - sand: clean 1093 -> 1153 (+60 ± 44), messy 1122 -> 1130 (+8 ± 33), long 4541 -> 4667 (+126 ± 130). Met.
+  - empty bucket dug again: 19 of 20 -> 20 of 20. Met.
+  - for the record: time in the stalls on the pit floor 342 -> 162 s (11 -> 9 stalls), but per scene the change in the
+    longest stop is only 1-1.5 standard errors. The other two stalls are pauses in the air (7 and 8 s).
+    Against old_noisy_changed: clean +178 ± 35, messy +140 ± 41, long +975 ± 140 ml; stalls 6 -> 11.
+- Verdict: NOT KEPT by the rule, one criterion of four failed. The goal of the round, fewer stalls, was not reached.
+- Why (loop/tools/rescue_probe.py, no simulator):
+  - on the 24 rescues it trained on, v3 does what the expert does: stops pulling the arm in and curls shut in 100 % of
+    the frames (v2: 3 %);
+  - on the frames of v2's long stalls in the test scenes, which it never saw, it mostly keeps
+    pulling in like v2: curls shut in 0 % of the frames in 8 of 11 stuck runs, 6, 8 and 38 % in the other three.
+  - So it mostly memorized the 24 rescues, with a first sign of carry-over in one scene. More repeats are unlikely to
+    help; more different rescues might.
+  - The sand settings do not explain who gets stuck: none of the 12 differs clearly between the 22 takeover-round
+    scenes with a takeover and the 42 without (rank test, smallest p 0.11).
+- Proposed next, waiting for the person: staged rescues. The expert presses a loaded bucket onto the pit floor in many
+  scenes and only the way out is recorded. Some are held out, so rescue_probe.py can tell before any sim test whether
+  the model generalizes.
