@@ -35,18 +35,22 @@ def arrays(folder, total, mode):
 
 
 def convert(job):
-    """Write the dataset episodes that came from one recording; {recorded episode: (dataset episode, first, length)}."""
+    """Write the dataset episodes that came from one recording; {recorded episode: [(dataset episode, its first frame
+    in the dataset, its length, its first frame in the recorded episode), ...]}. A recorded episode gives several when
+    parts of it were left out."""
     raw, places, folder, total, config, seed, actions = job
     cv2.setNumThreads(1)
     images, states = arrays(folder, total, "r+")
     draws = []
     for frames, info in read_episodes(raw, noise=config, noise_seed=seed):
-        place = places.get(info["episode"])
+        parts, at = sorted(places.get(info["episode"], ()), key=lambda part: part[3]), 0
         for count, (_, seen, state, action) in enumerate(frames):
-            if place is None:
+            while at < len(parts) and count >= parts[at][3] + parts[at][2]:
+                at += 1
+            if at == len(parts) or count < parts[at][3]:
                 continue  # not in the dataset; its frames have to be read all the same
-            index = place[1] + count
-            if count >= place[2] or not np.array_equal(action, actions[index]):
+            index = parts[at][1] + count - parts[at][3]
+            if not np.array_equal(action, actions[index]):
                 raise RuntimeError(f"{raw} episode {info['episode']} frame {count} is not the dataset's")
             for name, key in IMAGES.items():
                 image = seen[key]
@@ -54,11 +58,10 @@ def convert(job):
                     image = cv2.resize(image, SIZE[::-1], interpolation=cv2.INTER_AREA)
                 images[name][index] = image
             states[index] = state
-        if place is not None:
-            if count + 1 != place[2]:
-                raise RuntimeError(f"{raw} episode {info['episode']}: {count + 1} frames, the dataset has {place[2]}")
-            draws.append({"episode_index": place[0], **info["noise"]})
-        if len(draws) == len(places):
+        if parts and count + 1 < parts[-1][3] + parts[-1][2]:
+            raise RuntimeError(f"{raw} episode {info['episode']} has only {count + 1} frames, the dataset has more")
+        draws += [{"episode_index": part[0], **info["noise"]} for part in parts]
+        if len(draws) == sum(map(len, places.values())):
             break
     return draws
 
@@ -79,7 +82,8 @@ def main():
     recordings, first = defaultdict(dict), 0
     for line in open(args.dataset / "meta/sim_episodes.jsonl"):
         episode = json.loads(line)
-        recordings[episode["source"]][episode["episode"]] = (episode["episode_index"], first, episode["frames"])
+        recordings[episode["source"]].setdefault(episode["episode"], []).append(
+            (episode["episode_index"], first, episode["frames"], episode.get("first_frame") or 0))
         first += episode["frames"]
     if first != total:
         raise RuntimeError(f"sim_episodes.jsonl describes {first} frames, the dataset has {total}")

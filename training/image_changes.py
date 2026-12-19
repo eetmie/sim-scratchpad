@@ -4,7 +4,9 @@ import cv2
 import numpy as np
 
 CAMERAS = ("cabin", "arm")  # height maps stay as they are
-BRIGHTNESS = (0.5, 2.0)  # factor, drawn log-uniformly and shared by all cameras of a sample: the exposure
+# Factor, drawn log-uniformly and shared by all cameras of a sample: the exposure. The real cameras came out 1.9 times as
+# bright as the sim's and partly saturated (human drive, 2026-12-17).
+BRIGHTNESS = (0.5, 3.5)
 CONTRAST = (0.6, 1.4)  # around the image's mean
 CROP, TURN_DEG = 0.05, 2.0  # up to this share of the view cut off, at any side, and the rest turned and enlarged again
 COVER, COVER_AREA, COVER_ASPECT = 0.3, 0.1, (0.3, 3.0)  # share of images with a covered patch, its largest area
