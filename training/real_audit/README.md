@@ -10,3 +10,4 @@ Rough analysis scripts, run with `../.venv/bin/python` (plots: `/home/joel/Isaac
 - `sheet.py`: real frames beside the sim frame with the nearest joint angles. `slowed.py`, `stuck.py`: take 5.
 Never use the slew angle (gyro-integrated, drifts). Take 1 had a stuck slew.
 - `replay_policies.py`: the trained models on the real drive, no machine involved; `replay_dumps.py`, `replay_video.py` read its result.
+- `air_dynamics.py`: the real arm against the sim hydraulics at 100 Hz, bucket in the air: reaction time, coasting, drift over 0.5-4 s.
