@@ -63,9 +63,12 @@ VALVE_GAIN, SLEW_GAIN, VALVE_RISE, VALVE_FALL = 1.2, 1.5, 0.02, 0.06
 # A bucket that comes up with less than this [ml] digs again instead of carrying it (a usual load is 370 to 1000), at
 # most REDIGS times a cycle.
 EMPTY_BELOW_ML, REDIGS = 150.0, 3
+# A loaded bucket stuck on the pit floor: the teeth rise at least FINISH_RAISE [m] before it curls shut, and keep
+# FINISH_CLEAR [m] from the floor while it does.
+FINISH_RAISE, FINISH_CLEAR = 0.015, 0.015
 # Parts of a cycle, for the training data: a failed scoop is left out from the moment the bucket enters the sand.
 STAGES = {"raise": "transit", "swing back": "transit", "reach": "transit", "approach": "transit",
-          "penetrate": "dig", "scoop": "dig", "curl": "dig", "lift": "dig"}  # the rest: "carry"
+          "penetrate": "dig", "scoop": "dig", "ease": "dig", "curl": "dig", "lift": "dig"}  # the rest: "carry"
 # Drawn starts: bucket and arm this high over the rim where they are over the pit [m], above any heap.
 START_OVER_RIM = 0.22
 
@@ -336,6 +339,48 @@ class AutoDig:
         last = np.where(start, np.sign(valves) * np.minimum(DEAD_VALVE, np.abs(valves)), last)
         self._valves = last + np.clip(valves - last, -step, step)
         return self._valves.copy()
+
+
+class FinishScoop(AutoDig):
+    """From a bucket that is stuck in the sand with a load in it: ease the boom up while curling shut, then lift.
+
+    For the takeovers: a new plan (AutoDig) would open the bucket over another spot and lose the load."""
+
+    def __init__(self, rig, position):
+        """``position``: the joint angles [rad] it is stuck at."""
+        from scene_sand import BUCKET_PATH, CUT_EDGE, DEPTH, PIT_CENTER, rim_height
+
+        self.rig, self.bucket, self.edge = rig, BUCKET_PATH, CUT_EDGE
+        rim, limits = float(rim_height(PIT_CENTER)), rig.limits
+        self.rim, self.bottom = rim, rim - DEPTH + FINISH_CLEAR
+        stuck = np.asarray(position, dtype=float)
+        shut = stuck[3] + math.radians(self.teeth(stuck)[1] + 75)
+        shut = max(stuck[3], min(shut, limits[3, 1] - CURL_SHORT))
+
+        def height(boom, tool):
+            return self.teeth(np.array((stuck[0], boom, stuck[2], tool)))[0][2]
+
+        def boom_for(wanted, tool):
+            return least_squares(lambda boom: height(boom[0], tool) - wanted, stuck[1],
+                                 bounds=(limits[1, 0], limits[1, 1])).x[0]
+
+        self._raise = 1.0 if height(stuck[1] + 0.01, stuck[3]) > height(stuck[1], stuck[3]) else -1.0
+        # The teeth swing down and then up as the bucket curls: raise the boom by what keeps all of that off the floor,
+        # and by FINISH_RAISE at least.
+        booms = [stuck[1], boom_for(height(stuck[1], stuck[3]) + FINISH_RAISE, stuck[3]),
+                 *(boom_for(self.bottom, tool) for tool in np.linspace(stuck[3], shut, 12)
+                   if height(stuck[1], tool) < self.bottom)]
+        curl = stuck.copy()
+        curl[1], curl[3] = self._raise * max(self._raise * boom for boom in booms), shut
+        eased = stuck.copy()
+        eased[1] = curl[1]
+        lift = curl.copy()
+        lift[1] = boom_for(rim + 0.20, shut)
+        self.phases, self.ik_error = [("ease", [eased]), ("curl", [curl]), ("lift", [lift])], 0.0
+        self.dumps, self.number = False, next(_numbers)
+        self._high, self._low = np.full(4, PACE), np.full(4, -PACE)
+        (self._high if self._raise > 0 else self._low)[1] = self._raise
+        self.reset()
 
 
 def container_top(stage):

@@ -31,12 +31,13 @@ JOINTS = ("revolute_carriage", "revolute_lift", "revolute_tilt", "revolute_tool"
 #   empty: the bucket leaves the sand holding under EMPTY_ML and then swings AWAY_DEG with it.
 # The expert drives its plan from where the bucket is and hands back after the phase FLOOR_AFTER, STALL_AFTER or
 # EMPTY_AFTER names: "raise" = only boom up out of the sand; "curl" = a new scoop, handed back as the load lifts
-# (if the plan has no such phase, after the whole plan). Command records carry who drove ("control"), so only
+# (if the plan has no such phase, after the whole plan). A bucket stuck in the sand with "loaded_ml" or more in it
+# finishes that scoop instead: boom up a little, curl shut, handed back as the load lifts. Command records carry who drove ("control"), so only
 # the expert's frames go into training (raw_to_lerobot.py --expert-segments). No new takeover for COOLDOWN_S after a
 # hand-back, at most MAX_PER_SCENE per scene, and a takeover ends after MAX_S whatever happens.
 TAKEOVER = {"floor_m": 0.015, "floor_s": 1.5, "still_deg": 8.0, "stall_s": 4.0, "deadzone": 0.3, "empty_ml": 100.0,
             "away_deg": 30.0, "cooldown_s": 2.0, "max_per_scene": 12, "max_s": 25.0,
-            "floor_after": "curl", "stall_after": "raise", "empty_after": "curl"}
+            "loaded_ml": 150.0, "floor_after": "curl", "stall_after": "raise", "empty_after": "curl"}
 PHASES = ("raise", "swing back", "reach", "approach", "penetrate", "scoop", "curl", "lift", "swing", "dump", "carry")
 TAKEOVER_ON = SETTINGS.get("takeover") is not None
 ARM_JOINTS, NEAR_LIMIT_DEG = ("lift", "tilt", "scoop"), 3.0  # time near end stops, per joint and side
@@ -109,7 +110,7 @@ def hook_observations():
 
 
 def diggers(room):
-    from dig_expert import LIGHTS, DigExpert
+    from dig_expert import LIGHTS, DigExpert, FinishScoop
     from ros2.sensors import COMMAND_SIGN
 
     class TimedDigger(DigExpert):
@@ -332,12 +333,15 @@ def diggers(room):
             """The expert's next command, or None once it hands back (the policy drives that frame)."""
             taken = self.taken
             if self.plan is None:
+                taken["finish"] = bool(taken["trigger"] != "empty" and self.in_sand
+                                       and self.load >= TAKEOVER["loaded_ml"])
                 try:
-                    self.plan = self._plan()
+                    self.plan = (FinishScoop(self.rig, self.worker.motion.position) if taken["finish"]
+                                 else self._plan())
                 except RuntimeError:  # no reachable dig site
                     return self.hand_back("no plan")
             names = [name for name, _ in self.plan.phases]
-            after = TAKEOVER[taken["trigger"] + "_after"]
+            after = "curl" if taken["finish"] else TAKEOVER[taken["trigger"] + "_after"]
             end = names.index(after) + 1 if after in names else len(names)
             if self.plan.done or self.plan.phase >= end:
                 return self.hand_back("done")

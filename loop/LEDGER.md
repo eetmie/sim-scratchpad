@@ -154,3 +154,18 @@ On the 4-minute test scenes (seed 910000, episode 0 of rooms 0-3), so their take
   about -12 deg, tilt commanded in, boom not raised. About 5 separate layouts; clean, messy and empty share theirs.
 - Next: takeovers of this model. Check first what it holds when it gets stuck: the floor takeover shows a fresh scoop
   elsewhere, which is wrong for a full bucket.
+
+## Takeover change: finish a loaded scoop (2026-12-19, supervised; changes locked training/dig_test_rooms.py)
+- Measured first (takeovers only after 5 s stuck, 40 clean test scenes, for diagnosis only, never for training): all 5
+  long stalls of v2_cabin_arm had 292-950 ml in the bucket. The floor rescue opened it and dug elsewhere (14 s).
+- Change: a bucket stuck in the sand with 150 ml or more eases its boom up by at least 1.5 cm and curls shut
+  (dig_expert.FinishScoop), handed back as the load lifts. Under 150 ml it digs a fresh scoop as before. Tests without
+  takeovers run the same code as before.
+- Tried on 20 of the same scenes: 4 of 4 loaded rescues done in 1.2-1.5 s with 91-98 % of the load kept; the fifth
+  takeover held 130 ml and dug a fresh scoop.
+- Next: 64 four-minute scenes of v2_cabin_arm with takeovers (seed 563000), then a retrained model, v3_cabin_arm.
+- Keep rule for v3_cabin_arm, written before its data exists, all of, against v2_cabin_arm in the same scenes:
+  - stalls over 6 s in clean + messy + long + empty at most 6 (v2: 12);
+  - worst tenth at least the old model's in clean and messy (567 and 456 ml);
+  - sand mean in clean, messy and long not lower by more than the paired standard error;
+  - an empty bucket dug again in at least 18 of the 20 scenes.
