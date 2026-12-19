@@ -1,0 +1,127 @@
+"""Export an ACT checkpoint for the robot: one ONNX graph, its boundary and reference chunks from real frames.
+
+    .venv/bin/python export_act_bundle.py CHECKPOINT/pretrained_model_ema --recording SESSION --out BUNDLE
+
+The bundle follows jetson-orin-nano-vla: the robot builds a TensorRT engine from ``act.onnx`` and refuses to run
+unless the engine reproduces ``fixture.npz``, made here by the stock PyTorch policy from raw camera frames and the
+robot's own joint angles. kp-ros' tools/vla_live.py runs it (vla_act.py).
+
+Inside the graph: grey to three channels, normalisation, the policy, un-normalisation. Outside, in ``bundle.json``:
+which camera is which, the image size, the joint angle offsets and the command signs (ros2/sensors.py).
+Needs onnx, and onnxruntime to check the graph.
+"""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+
+import av
+import numpy as np
+import torch
+from inputs import PREFIX, SIZES, STATE, policy_image
+from policy_server import Policy
+from ros2.sensors import AXES, COMMAND_SIGN, URDF_OFFSET
+
+CAMERAS = {"cabin": "cam2", "arm": "cam1"}  # the recorder's names
+
+
+class Graph(torch.nn.Module):
+    def __init__(self, policy):
+        super().__init__()
+        self.model, self.names = policy.policy.model, policy.images
+        stats = {}
+        for step in (*policy.before.steps, *policy.after.steps):
+            stats.update(getattr(step, "_tensor_stats", None) or {})
+        for name in (*(PREFIX + n for n in self.names), "observation.state", "action"):
+            for kind in ("mean", "std"):
+                value = stats[name][kind].detach().float().cpu()
+                self.register_buffer(f"{name.rsplit('.', 1)[-1]}_{kind}", value.reshape(3, 1, 1) if PREFIX in name else value)
+
+    def forward(self, state, *images):
+        batch = {"observation.state": (state - self.state_mean) / (self.state_std + 1e-8)}
+        batch["observation.images"] = [
+            (image.expand(-1, 3, -1, -1) - getattr(self, f"{n}_mean")) / (getattr(self, f"{n}_std") + 1e-8)
+            for n, image in zip(self.names, images)]
+        return self.model(batch)[0] * (self.action_std + 1e-8) + self.action_mean
+
+
+def real_samples(session, count):
+    """``count`` moments spread over a recording: {camera: (n, 480, 640) raw grey frames}, native angles [rad]."""
+    takes = sorted(session.glob("episode-*.ready"))
+    frames, angles = {name: [] for name in CAMERAS}, []
+    for take, share in zip(takes, np.array_split(np.arange(count), len(takes))):
+        rows = [r for r in map(json.loads, open(take / "samples.jsonl")) if "frame_index" in r]
+        wanted = np.linspace(60, len(rows) - 60, len(share)).astype(int).tolist()
+        angles += [rows[i]["status"]["angles_rad"] for i in wanted]
+        for name, camera in CAMERAS.items():
+            with av.open(str(take / f"{camera}.ir.av1.mkv")) as video:
+                frames[name] += [f.to_ndarray(format="gray") for i, f in enumerate(video.decode(video=0)) if i in wanted]
+    return {name: np.stack(images) for name, images in frames.items()}, np.array(angles)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("checkpoint", type=Path)
+    parser.add_argument("--recording", type=Path, required=True, help="A real session with cam1/cam2 .ir.av1.mkv")
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--samples", type=int, default=15)
+    args = parser.parse_args()
+    args.out.mkdir(parents=True)
+    policy = Policy(args.checkpoint)
+    config = policy.policy.config
+    if config.direct_maps or not set(policy.images) <= set(CAMERAS):
+        parser.error(f"only camera policies are supported, this one has {policy.images}")
+
+    raw, angles = real_samples(args.recording, args.samples)
+    offset, sign = np.array(URDF_OFFSET), np.array(COMMAND_SIGN)
+    small = {n: np.stack([policy_image(n, f)[0] for f in raw[n]]) for n in policy.images}
+    reference = np.stack([policy({n: raw[n][i] for n in policy.images}, angles[i] + offset) for i in range(len(angles))])
+
+    torch.backends.mha.set_fastpath_enabled(False)
+    graph = Graph(policy).eval()
+    state = torch.from_numpy((angles + offset)[:, 1:].astype(np.float32))
+    images = [torch.from_numpy(small[n][:, None].astype(np.float32) / 255) for n in policy.images]
+
+    def run(device):
+        graph.to(device)
+        with torch.no_grad():
+            return np.concatenate([graph(*(x[i:i + 1].to(device) for x in (state, *images))).cpu().numpy()
+                                   for i in range(len(state))])
+
+    # Each step against its like: the GPU's and the CPU's convolutions already differ by about 0.002 of full stick.
+    errors = {"graph": float(np.abs(run("cuda") - reference).max())}
+    on_cpu = run("cpu")
+    path = args.out / "act.onnx"
+    torch.onnx.export(graph, (state[:1], *(x[:1] for x in images)), str(path), dynamo=False, opset_version=17,
+                      input_names=["state", *policy.images], output_names=["actions"])
+    import onnxruntime
+
+    session = onnxruntime.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    onnx = np.concatenate([session.run(None, {"state": state[i:i + 1].numpy(), **{
+        n: x[i:i + 1].numpy() for n, x in zip(policy.images, images)}})[0] for i in range(len(state))])
+    errors["onnx"] = float(np.abs(onnx - on_cpu).max())
+    if max(errors.values()) > 1e-4:
+        raise SystemExit(f"the export differs from the policy: {errors}")
+
+    np.savez_compressed(args.out / "fixture.npz", angles_rad=angles, valves=np.clip(reference, -1, 1) * sign,
+                        **{f"raw_{n}": raw[n] for n in policy.images}, **{f"small_{n}": small[n] for n in policy.images})
+    weights = args.checkpoint / "model.safetensors"
+    (args.out / "bundle.json").write_text(json.dumps({
+        "policy": "act_excavator", "name": args.out.name, "graph": "act.onnx",
+        "graph_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "source": {"checkpoint": str(args.checkpoint.resolve()), "weights_sha256": hashlib.sha256(weights.read_bytes()).hexdigest()},
+        "fps": 30, "chunk": config.chunk_size, "replan_rows": config.n_action_steps,
+        "task": "dig sand and pour it into the container",
+        "images": {n: {"height": SIZES[n][0], "width": SIZES[n][1], "resize": "area", "scale": 1 / 255} for n in policy.images},
+        "state": {"joints": list(STATE), "unit": "rad", "offset": [float(offset[AXES.index(n)]) for n in STATE]},
+        "action": {"joints": list(AXES), "sign": [int(s) for s in sign], "clip": 1.0},
+        "fixture": {"file": "fixture.npz", "samples": len(angles), "recording": args.recording.name,
+                    "source": "PyTorch FP32 on the GPU", "max_abs": 0.005,
+                    "export_max_abs": errors},
+    }, indent=1) + "\n")
+    print(f"{args.out}: {len(angles)} reference chunks, largest difference {errors}")
+
+
+if __name__ == "__main__":
+    main()
