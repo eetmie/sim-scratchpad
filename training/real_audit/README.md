@@ -9,3 +9,4 @@ Rough analysis scripts, run with `../.venv/bin/python` (plots: `/home/joel/Isaac
 - `style.py`, `endstops*.py`: command style and end-stop pressing, human vs expert vs models.
 - `sheet.py`: real frames beside the sim frame with the nearest joint angles. `slowed.py`, `stuck.py`: take 5.
 Never use the slew angle (gyro-integrated, drifts). Take 1 had a stuck slew.
+- `replay_policies.py`: the trained models on the real drive, no machine involved; `replay_dumps.py`, `replay_video.py` read its result.
