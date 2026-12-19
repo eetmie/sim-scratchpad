@@ -4,10 +4,12 @@
 
 The last 10 % of the episodes are held out: "eval_loss" is the mean absolute error of the predicted actions on them, in
 standard deviations. Checkpoints are ordinary LeRobot ones; ``pretrained_model_ema`` has the averaged weights.
-Nothing is uploaded. ``--policy.type=act_extras`` adds the options of configuration_act_extras.py.
+``--repeat`` shows some training episodes more often, such as short takeovers among hours of demonstrations, or not at
+all. Nothing is uploaded. ``--policy.type=act_extras`` adds the options of configuration_act_extras.py.
 """
 
 import argparse
+import json
 import math
 import os
 import sys
@@ -20,6 +22,25 @@ from inputs import VARIANTS  # noqa: E402
 HELD_OUT, HELD_OUT_STRIDE = 0.1, 15
 
 
+def repeating_sampler(sampler, times):
+    """``sampler`` (EpisodeAwareSampler) with episode e of the dataset ``times[e]`` times in an epoch."""
+    import numpy as np
+
+    class Repeating(sampler):
+        def __init__(self, first, last, *args, **options):
+            super().__init__(first, last, *args, **options)
+            if options.get("drop_n_first_frames"):
+                raise ValueError("Episodes are told apart by their first frame, so none may be dropped")
+            episode = {int(frame): e for e, frame in enumerate(first)}
+            counts = [times.get(episode[int(frame)], 1) for frame in self._starts]
+            lengths = np.repeat(np.diff(np.r_[0, self._cum_lengths]), counts)
+            self._starts, self._cum_lengths = np.repeat(self._starts, counts), np.cumsum(lengths)
+            self._num_frames = int(self._cum_lengths[-1])
+            print(f"Repeated episodes: {self._num_frames} frames an epoch", flush=True)
+
+    return Repeating
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
                                      allow_abbrev=False)
@@ -28,6 +49,9 @@ def main():
     parser.add_argument("--dataset", type=Path, default=Path("/data/datasets/sand_splat_01/lerobot"))
     parser.add_argument("--frames", type=Path, default=Path(__file__).resolve().parents[1] / "logs/frames/sand_splat_01")
     parser.add_argument("--change-images", action="store_true", help="Random image changes, see image_changes.py")
+    parser.add_argument("--repeat", type=Path, metavar="JSON",
+                        help="{episode: times it is shown per epoch}, 0 leaves it out; the others once")
+    parser.add_argument("--held-out", type=int, metavar="EPISODES", help="Hold out this many instead of 10 %%")
     parser.add_argument("--steps", type=int, default=100_000)
     args, extra = parser.parse_known_args()
 
@@ -45,12 +69,15 @@ def main():
         for key in meta.camera_keys:
             for name, values in IMAGENET_STATS.items():
                 meta.stats[key][name] = torch.tensor(values, dtype=torch.float32)
-        train = meta.total_episodes - math.ceil(meta.total_episodes * HELD_OUT)
+        train = meta.total_episodes - (args.held_out or math.ceil(meta.total_episodes * HELD_OUT))
         chunk = cfg.policy.chunk_size
         return (FrameDataset(meta, args.frames, images, range(train), chunk, change=args.change_images),
                 FrameDataset(meta, args.frames, images, range(train, meta.total_episodes), chunk, HELD_OUT_STRIDE))
 
     lerobot_train.make_train_eval_datasets = datasets
+    if args.repeat:
+        lerobot_train.EpisodeAwareSampler = repeating_sampler(
+            lerobot_train.EpisodeAwareSampler, {int(e): n for e, n in json.loads(args.repeat.read_text()).items()})
     options = {
         "dataset.repo_id": "local/sand_splat_01", "dataset.root": args.dataset, "dataset.eval_split": HELD_OUT,
         "policy.type": "act", "policy.push_to_hub": "false", "policy.device": "cuda",

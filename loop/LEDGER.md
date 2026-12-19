@@ -169,3 +169,13 @@ On the 4-minute test scenes (seed 910000, episode 0 of rooms 0-3), so their take
   - worst tenth at least the old model's in clean and messy (567 and 456 ml);
   - sand mean in clean, messy and long not lower by more than the paired standard error;
   - an empty bucket dug again in at least 18 of the 20 scenes.
+
+## v3_cabin_arm: data and recipe (2026-12-19, written before the training started)
+- Takeovers of v2_cabin_arm: 64 four-minute scenes, 39 takeovers (9 an hour). 24 were loaded buckets on the pit floor:
+  24 of 24 freed in 1.1-2.1 s with 83 % of the load or more kept (median 96 %). 15 others, 13 of them nearly empty on the floor.
+- Training data: v2's plus these 39. The loaded rescues are about 1.5 s long, so each is shown 40 times an epoch
+  (train.py --repeat). 11 of the 86 old takeovers opened a bucket with 150 ml or more to dig elsewhere: left out.
+  Everything else as v2: recipe, steps, the 64 held-out episodes.
+- Also seen, not addressed: 6 pauses of 6-24 s in the air (0.5 % of the time) with all valves in the dead zone, mostly
+  just over the sand or at the start. No takeover trigger covers them (the stall trigger needs a command past the dead
+  zone).
