@@ -29,6 +29,24 @@ def variant_metadata(meta, images):
     return meta
 
 
+class Joined:
+    """Arrays of several frame folders end to end, read one frame at a time."""
+
+    def __init__(self, arrays):
+        self.arrays, self.first = arrays, np.cumsum([0, *map(len, arrays)])
+
+    def __getitem__(self, frame):
+        part = int(np.searchsorted(self.first, frame, side="right")) - 1
+        return self.arrays[part][frame - self.first[part]]
+
+
+def frame_parts(folder):
+    """The folders with the arrays and their descriptions: ``folder`` itself, or those join_frames.py listed in it."""
+    description = json.loads((folder / "frames.json").read_text())
+    folders = [Path(part) for part in description["parts"]] if "parts" in description else [folder]
+    return description, [(part, json.loads((part / "frames.json").read_text())) for part in folders]
+
+
 class FrameDataset(torch.utils.data.Dataset):
     """``episodes`` of the dataset. Items are addressed by dataset frame, as EpisodeAwareSampler does; with
     ``stride`` the items are every stride-th frame of the episodes instead, for a held-out set. ``change`` applies
@@ -40,7 +58,7 @@ class FrameDataset(torch.utils.data.Dataset):
     def __init__(self, meta, frames, images, episodes, chunk, stride=None, change=False):
         self.meta, self.images, self.episodes, self.chunk = meta, tuple(images), list(episodes), chunk
         self.folder, self.change = Path(frames), change
-        self.description = json.loads((self.folder / "frames.json").read_text())
+        self.description, self.parts = frame_parts(self.folder)
         table = pq.ParquetDataset(sorted((Path(meta.root) / "data").glob("*/*.parquet"))).read(
             columns=["observation.state", "action", "index"])
         if not np.array_equal(table["index"].to_numpy(), np.arange(meta.total_frames)):
@@ -48,8 +66,11 @@ class FrameDataset(torch.utils.data.Dataset):
         if self.description["frames"] != meta.total_frames:
             raise ValueError("The unpacked frames belong to another dataset")
         joints = np.stack(table["observation.state"].to_numpy())
-        if "state" in self.description:
-            joints = np.fromfile(self.folder / self.description["state"], np.float32).reshape(joints.shape)
+        if all("state" in d for _, d in self.parts):
+            joints = np.concatenate([np.fromfile(folder / d["state"], np.float32) for folder, d in self.parts]
+                                    ).reshape(joints.shape)
+        elif any("state" in d for _, d in self.parts):
+            raise ValueError("Some of the joined frames have noisy joint angles and some have none")
         self.state = policy_state(joints)
         self.action = np.stack(table["action"].to_numpy()).astype(np.float32)
         first = np.asarray(meta.episodes["dataset_from_index"])
@@ -70,8 +91,9 @@ class FrameDataset(torch.utils.data.Dataset):
 
     def __getitem__(self, item):
         if self.arrays is None:
-            self.arrays = {name: np.memmap(self.folder / d["file"], np.uint8, "r", shape=tuple(d["shape"]))
-                           for name, d in self.description["images"].items() if name in self.images}
+            self.arrays = {name: Joined([
+                np.memmap(folder / d["images"][name]["file"], np.uint8, "r", shape=tuple(d["images"][name]["shape"]))
+                for folder, d in self.parts]) for name in self.images}
         frame = int(item if self.indices is None else self.indices[item])
         steps = np.arange(frame, frame + self.chunk)
         padded = steps >= self.end[frame]
