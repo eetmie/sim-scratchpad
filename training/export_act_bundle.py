@@ -1,19 +1,22 @@
 """Export an ACT checkpoint for the robot: one ONNX graph, its boundary and reference chunks from real frames.
 
     .venv/bin/python export_act_bundle.py CHECKPOINT/pretrained_model_ema --recording SESSION --out BUNDLE
+        [--maps DIR]   (a policy with the front height map, for takes without their own heightmaps.npz)
 
 The bundle follows jetson-orin-nano-vla: the robot builds a TensorRT engine from ``act.onnx`` and refuses to run
 unless the engine reproduces ``fixture.npz``, made here by the stock PyTorch policy from raw camera frames and the
 robot's own joint angles. kp-ros' tools/vla_live.py runs it (vla_act.py).
 
 Inside the graph: grey to three channels, normalisation, the policy, un-normalisation. Outside, in ``bundle.json``:
-which camera is which, the image size, the joint angle offsets and the command signs (ros2/sensors.py).
+which camera is which, the image size, the joint angle offsets and the command signs (ros2/sensors.py). The front height
+map goes in as the robot's signed millimetres; bundle.json says how they become grey (ros2/map_contract.py).
 Needs onnx, and onnxruntime to check the graph.
 """
 
 import argparse
 import hashlib
 import json
+import sys
 from pathlib import Path
 
 import av
@@ -21,9 +24,14 @@ import numpy as np
 import torch
 from inputs import PREFIX, SIZES, STATE, policy_image
 from policy_server import Policy
-from ros2.sensors import AXES, COMMAND_SIGN, URDF_OFFSET
+
+sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
+from heightmap_config import load_profile  # noqa: E402
+from ros2.map_contract import UNKNOWN_MM, height_image  # noqa: E402
+from ros2.sensors import AXES, COMMAND_SIGN, URDF_OFFSET  # noqa: E402
 
 CAMERAS = {"cabin": "cam2", "arm": "cam1"}  # the recorder's names
+MAPS = {"heightmap": "front_mm"}  # the policy's name, the robot's array
 
 
 class Graph(torch.nn.Module):
@@ -46,18 +54,39 @@ class Graph(torch.nn.Module):
         return self.model(batch)[0] * (self.action_std + 1e-8) + self.action_mean
 
 
-def real_samples(session, count):
-    """``count`` moments spread over a recording: {camera: (n, 480, 640) raw grey frames}, native angles [rad]."""
+def take_maps(take, number, rows, wanted, maps):
+    """Front maps [mm] at the wanted frames: the take's own heightmaps.npz, the latest map published by the time both
+    frames were there, as the robot reads it live; otherwise ``maps``, one per frame (episode-NNN/frame-*.npz)."""
+    own = take / "heightmaps.npz"
+    if own.is_file():
+        data = np.load(own)
+        seen = [max(rows[i]["cam1"]["host_monotonic_ns"], rows[i]["cam2"]["host_monotonic_ns"]) for i in wanted]
+        at = np.searchsorted(data["publish_host_ns"], seen, side="right") - 1
+        if (at < 0).any():
+            raise SystemExit(f"{take.name}: a sample before the first map")
+        return data["front_mm"][at]
+    if maps is None:
+        raise SystemExit(f"{take.name} has no heightmaps.npz: give --maps")
+    files = sorted((maps / f"episode-{number:03d}").glob("frame-*.npz"))
+    return np.concatenate([np.load(f)["front_mm"] for f in files])[wanted]
+
+
+def real_samples(session, count, names, maps=None):
+    """``count`` moments spread over a recording: {camera: (n, 480, 640) raw grey frames, map: (n, 64, 64) int16 mm},
+    native angles [rad]."""
     takes = sorted(session.glob("episode-*.ready"))
-    frames, angles = {name: [] for name in CAMERAS}, []
-    for take, share in zip(takes, np.array_split(np.arange(count), len(takes))):
+    raw, angles = {name: [] for name in names}, []
+    for number, (take, share) in enumerate(zip(takes, np.array_split(np.arange(count), len(takes)))):
         rows = [r for r in map(json.loads, open(take / "samples.jsonl")) if "frame_index" in r]
         wanted = np.linspace(60, len(rows) - 60, len(share)).astype(int).tolist()
         angles += [rows[i]["status"]["angles_rad"] for i in wanted]
-        for name, camera in CAMERAS.items():
-            with av.open(str(take / f"{camera}.ir.av1.mkv")) as video:
-                frames[name] += [f.to_ndarray(format="gray") for i, f in enumerate(video.decode(video=0)) if i in wanted]
-    return {name: np.stack(images) for name, images in frames.items()}, np.array(angles)
+        for name in names:
+            if name in MAPS:
+                raw[name] += list(take_maps(take, number, rows, wanted, maps))
+                continue
+            with av.open(str(take / f"{CAMERAS[name]}.ir.av1.mkv")) as video:
+                raw[name] += [f.to_ndarray(format="gray") for i, f in enumerate(video.decode(video=0)) if i in wanted]
+    return {name: np.stack(items) for name, items in raw.items()}, np.array(angles)
 
 
 def main():
@@ -65,18 +94,25 @@ def main():
     parser.add_argument("checkpoint", type=Path)
     parser.add_argument("--recording", type=Path, required=True, help="A real session with cam1/cam2 .ir.av1.mkv")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--maps", type=Path, help="front maps one per frame, for takes without heightmaps.npz")
     parser.add_argument("--samples", type=int, default=15)
     args = parser.parse_args()
-    args.out.mkdir(parents=True)
     policy = Policy(args.checkpoint)
     config = policy.policy.config
-    if config.direct_maps or not set(policy.images) <= set(CAMERAS):
-        parser.error(f"only camera policies are supported, this one has {policy.images}")
+    if config.direct_maps or not set(policy.images) <= set(CAMERAS) | set(MAPS):
+        parser.error(f"only camera and front map policies are supported, this one has {policy.images}")
+    args.out.mkdir(parents=True)
 
-    raw, angles = real_samples(args.recording, args.samples)
+    raw, angles = real_samples(args.recording, args.samples, policy.images, args.maps)
+    limit = load_profile()["height_color_limit_m"]  # as the sim rooms and raw_to_lerobot.py colour the maps
+
+    def grey(name, image):
+        return height_image(image, limit) if name in MAPS else image
+
     offset, sign = np.array(URDF_OFFSET), np.array(COMMAND_SIGN)
-    small = {n: np.stack([policy_image(n, f)[0] for f in raw[n]]) for n in policy.images}
-    reference = np.stack([policy({n: raw[n][i] for n in policy.images}, angles[i] + offset) for i in range(len(angles))])
+    small = {n: np.stack([policy_image(n, grey(n, f))[0] for f in raw[n]]) for n in policy.images}
+    reference = np.stack([policy({n: grey(n, raw[n][i]) for n in policy.images}, angles[i] + offset)
+                          for i in range(len(angles))])
 
     torch.backends.mha.set_fastpath_enabled(False)
     graph = Graph(policy).eval()
@@ -113,7 +149,10 @@ def main():
         "source": {"checkpoint": str(args.checkpoint.resolve()), "weights_sha256": hashlib.sha256(weights.read_bytes()).hexdigest()},
         "fps": 30, "chunk": config.chunk_size, "replan_rows": config.n_action_steps,
         "task": "dig sand and pour it into the container",
-        "images": {n: {"height": SIZES[n][0], "width": SIZES[n][1], "resize": "area", "scale": 1 / 255} for n in policy.images},
+        "images": {n: {"height": SIZES[n][0], "width": SIZES[n][1], "scale": 1 / 255,
+                       **({"resize": "nearest_exact", "source": MAPS[n], "unit": "mm", "unknown_mm": UNKNOWN_MM,
+                           "grey": {"limit_m": limit, "zero": 128, "span": 112, "unknown": 0}}
+                          if n in MAPS else {"resize": "area"})} for n in policy.images},
         "state": {"joints": list(STATE), "unit": "rad", "offset": [float(offset[AXES.index(n)]) for n in STATE]},
         "action": {"joints": list(AXES), "sign": [int(s) for s in sign], "clip": 1.0},
         "fixture": {"file": "fixture.npz", "samples": len(angles), "recording": args.recording.name,
