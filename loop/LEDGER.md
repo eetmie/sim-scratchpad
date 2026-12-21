@@ -559,3 +559,46 @@ On the 4-minute test scenes (seed 910000, episode 0 of rooms 0-3), so their take
   open 55 %, pauses 0.0, scoop arm 0.72 swings/s, no unclear plans. 8-minute probe and depth run due.
 - D2 depth (seed 521000, 20 min): 9.0 cm median (5.4-12.7), 56 cuts, load 914 ml, teeth under 1 cm from the floor in 5
   (it008: 9.0, 5.2-12.4, 947 ml, 2). Passes the depth rule; floor contact is left to the suites' 1 % rule.
+- it008 expert_long had also died of the full disk (6 of 8 scenes, failed 17:36, unnoticed until 18:04); moved to
+  results/it008/expert_long_disk_full and restarted 18:05 on the same file (dig_expert.py == it008 snapshot).
+- dev1 8-minute probe (seed 900000): 13537 ml in 22 cycles (it008 13132 in 22), cycle 19.6 s, no stall, timeout or
+  unclear plan. Transit climb max 0.15 m (it008 0.39), peak 0.38 m (0.53). Two or more valves open 56 % (it008 47 %,
+  person 57 %), rise 0.30 s (0.27; person 0.37), pauses 0.0, peak 0.80 (31 % full stick). Scoop arm 0.79 swings/s
+  (1.74; person 0.73). Depth (seed 521000, 20 min): 8.9 cm (5.2-12.7), 56 cuts, load 907 ml (it008 947), teeth under
+  1 cm from the floor in 5 (it008 2). Probe parts of the keep rule pass -> it009 = dev1 (snapshot dig_expert_it009.py);
+  goes into dig_expert.py and the suites once it008's long suite has finished.
+- it009 video (seed 2, as it008's; logs/loop/videos/expert_it009_10x.mp4, on the Desktop): 4 episodes kept, no
+  timeout or stall. Episode 1's far dig: the bucket comes down about 1 s sooner instead of leaving the frame during the
+  reach. Episode 1 itself starts from a random start pose (variety "starts") with the boom up and the arm out, which
+  the reset puts in place at the cut, and the raise adds its 6 cm (RAISE_AT_LEAST, for leaving the container).
+  Comment in the transit plan updated (no behaviour change).
+- it008 expert_clean (restarted run, 40 scenes) vs it004: sand +280 ± 49 ml, no stall over 6 s, timeouts +0, floor
+  0.0 % (-0.34 points), still -0.05 ± 0.06 s. Passes. near_limit_s +10.7 ± 1.2 (it007 -0.8): the curled bucket rests
+  on its end stop through lift, swing and carry (scoop high 12.7 joint-s/min, it007 1.1), the stroke curls at full
+  stick and lets it coast there. The person's real drive: bucket within 3 deg of its curl stop 23.5 % of the time,
+  valve open there 19 %; it008 probe 17.9 %, valve open 6 %; it007 2.8 %. Human-like, not a fault.
+  (/tmp scratch end_stop.py.) expert_long: restarted 18:05, pending.
+- it008 expert_long (restarted run, 8 scenes) vs it004: sand +1140 ± 160 ml, no stall over 6 s, timeouts +0, floor
+  0.1 %, still +0.2 ± 0.25 s; near_limit_s +49.8 ± 9.4, the curled bucket on its stop as in expert_clean. Passes.
+  Probe parts: pauses 0.0 (person 0.0), rise 0.27 s (person 0.37), two or more
+  valves open 47 % (exactly 10 points under 57 %), depth 9.0 cm (8.1 +- 2). it008 kept.
+
+## it009 (2026-12-21, supervised; the person watched it008's video, written before the suites)
+
+- Change: dev1 above. it008 + D2 (DIVE_FREE, DIVE_SPAN = 0.02, 0.04) + the coordinated way down (EARLY_ANY =
+  ("reach",): from the reach on the approach starts once the straight path to the entry clears the sand; GENTLE_LOWER
+  0.36: a lowering boom out of the sand opens 0.36 while the arm or bucket still moves). The D1/D4 low-pass code was
+  left out (it was off, PULL_TAU None); valve_bench cycle --seed 1 identical to the tested dev copy.
+- Probes (above): 8 min 13537 ml (it008 13132), transit climb max 0.15 m (0.39), two or more valves open 56 %, scoop arm
+  0.79 swings/s, depth 8.9 cm, 5 floor contacts in 56 cuts (it008 2).
+- Keep rule: against it004 in expert_clean and expert_long: sand mean higher by more than the paired SE; no stall over
+  6 s; timeouts <= +2; floor <= 1.0 %. Against it008 in both: sand not lower by more than the paired SE, floor share
+  not higher by more than 0.5 points.
+- it009 = dig_expert.py as of 18:45 (snapshot dig_expert_it009.py), suites started then.
+- First it009 suites killed 18:59 by the kernel OOM killer (the clean room process at 20.8 GB anon, both suites side by
+  side; it also took the terminal and the agent). Partial runs in results/it009/*_oom. Rerun one after the other in a
+  systemd unit (it009-suites, MemoryMax 24G): room process anon flat at 6.9 GB, largest RSS 12.5 GB, no kill.
+- it009 expert_clean vs it004: sand +261 ± 42, no stall over 6 s, timeouts +0, floor 0.1 %; vs it008: sand -19 ± 24,
+  floor +0.05 points. expert_long vs it004: +1150 ± 170, no stall, timeouts +0, floor 0.1 %; vs it008: +3 ± 72, floor
+  +0.05 points. Passes the keep rule: it009 kept. Same sand as it008, with the smoother scoop and the coordinated way
+  down.
