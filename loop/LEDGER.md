@@ -201,3 +201,361 @@ On the 4-minute test scenes (seed 910000, episode 0 of rooms 0-3), so their take
 - Proposed next, waiting for the person: staged rescues. The expert presses a loaded bucket onto the pit floor in many
   scenes and only the way out is recorded. Some are held out, so rescue_probe.py can tell before any sim test whether
   the model generalizes.
+
+## Height maps on v3's data (2026-12-21, supervised; the person asked, written before the results)
+- Person: "Could you rather test the heightmap usage in these models?"
+- Why test again: on sand_splat_01 (4 h, episodes of 48 s) a map added nothing once the arm camera was there (findings
+  F3). Since then the data is 2.5x larger with 4-cycle episodes in which the pit floor shows, and the main failure is a
+  loaded bucket on the pit floor, which the front map shows directly (the floor at -6 cm is inside the map's +-12 cm).
+  The real drive now has maps from the robot's own pipeline (`/data/datasets/human-driving-demo001-maps`), so map
+  models can be checked on real data too.
+- Checked first, sim front maps (4000 training frames) against the real drive's (all 15975 frames, cabin and arm fused):
+  same field of view, arm mask and container outline; unknown cells 50 % sim, 54 % real, the real ones with more
+  scattered holes; real heights about 17 mm lower (median -15 vs +2 mm, 5th percentile -64 vs -53, 95th +30 vs +71).
+  The sim test builds maps live: the old cabin_arm_current ran 4 scenes in it today.
+- Models, all with v3's data, recipe, repeats, held-out 64 episodes and 100k steps, only the inputs differ:
+  v3_cabin_arm_current (cabin, arm, front map), then v3_cabin_current and v3_cabin (the pair without the arm camera).
+  Each through policy_long, policy_empty, policy_clean, policy_messy (logs/loop/chain/maps_v3.sh).
+- Also measured: the swap test on held-out sim frames (each input replaced by another moment's; 1.0 = the whole moment
+  replaced), and the real drive with the real maps, and with maps from another moment.
+- Not tested: the remembered map (fixed to the room it lost 811 ml in long runs before; turning it with the cabin
+  needs the slew angle, which drifts on the real machine); the map as direct tokens (unused before, swap 0.009).
+- Keep rule for v3_cabin_arm_current to replace v3 as the model for the real machine, all of, against v3 in the same scenes:
+  - it uses the map: swap change of the map at least 0.05 on held-out sim frames;
+  - stalls over 6 s in the four suites together at most 6 (v3: 11);
+  - sand mean in clean, messy and long not lower than v3's by more than the paired standard error;
+  - worst tenth in clean and messy at least 90 % of v3's (607 and 504 ml);
+  - an empty bucket dug again in at least 18 of 20 scenes;
+  - on the real drive, same direction as the human in lift, tilt and scoop not lower than v3's (59, 27, 52 %) by
+    more than 5 points.
+- The cabin pair has no keep rule: it answers whether the map helps a model without the arm camera.
+- Results for v3_cabin_arm_current (2026-12-21; v3_cabin_arm -> v3_cabin_arm_current, same scenes; paired difference ±
+  standard error). Training 2 h 33 min, held-out loss about 0.13 (v3 0.129).
+  - uses the map: swap change 0.26 on held-out sim frames (the old map model 0.12); the cabin image dropped 0.50 -> 0.22,
+    the joints stay unused (0.02). Met.
+  - stalls over 6 s (clean, messy, long, empty): 3, 5, 0, 3 -> 2, 3, 0, 2, so 11 -> 7. NOT met (limit 6). Floor stalls
+    9 -> 6 (162 -> 118 s), all six with v3's signature (lift about -12 deg, teeth at -6 cm, pressing tilt in); one
+    pause in the air (12 s). Scene [3,4] gets stuck in both models in clean, messy and empty.
+  - sand: clean 1153 -> 1143 (-10 ± 33), messy 1130 -> 1097 (-32 ± 36), long 4667 -> 4713 (+46 ± 78). Met.
+  - worst tenth: clean 607 -> 525 (86 %), NOT met (90 %); messy 504 -> 553. 
+  - empty bucket dug again: 19 of 20, one scene never got a first load (v3 20 of 20). Met.
+  - real drive, same direction as the human: lift 59 -> 44, tilt 27 -> 27, scoop 52 -> 48 %. NOT met (lift -15 points).
+    It is more passive on the boom: when the human lifts it agrees 46 % (v3 66 %); with the human's boom idle it moves
+    it 22 % of the time (v3 37 %). A map from another moment is worse still (lift 36, tilt 19 %), so the real map does
+    inform it. Neither the holes (filled from neighbours) nor the height offset (+17 mm) change the numbers.
+  - for the record: bucket on the pit floor clean 3.7 -> 0.4 % (-3.4 ± 1.7 points), longest 24 -> 2 s; messy 2.6 ->
+    1.9 %, long 2.9 -> 2.1 %, empty 4.2 -> 3.6 %.
+- Verdict for v3_cabin_arm_current: NOT KEPT, three of six criteria missed (stalls by one, clean worst tenth, real lift).
+  The map lowers time on the pit floor and the number of floor stalls a little, but the stall itself is unchanged.
+- Results for v3_cabin_current (no keep rule; v3_cabin_arm in the same scenes for scale, v3_cabin follows):
+  - swap change, held-out sim frames: cabin 0.45, map 0.48, joints 0.11 (error 0.033, v3 0.028); real drive: cabin
+    0.55, map 0.65, joints 0.24. Without the arm camera the map is a main input.
+  - real drive, same direction as the human (slew, lift, tilt, scoop): 33, 56, 35, 42 % (r +.35 +.39 +.36 +.39); with
+    a map from another moment 21, 45, 23, 46 %; +17 mm and filled holes change nothing.
+  - sand against v3: clean 1001 (-152 ± 34), messy 967 (-162 ± 47), long 4491 (-176 ± 86), empty 438 (-145 ± 58);
+    worst tenth clean 223, messy 271.
+  - stalls over 6 s (clean, messy, long, empty): 5, 5, 1, 4 = 15. Seven at the very start (it stands in the start pose
+    6-20 s, nothing pressed), six on the pit floor with v3's signature, two over the dump side in empty.
+  - empty bucket: carried empty to the dump in 20 of 20 (v3 dug again in 20). Nothing it sees shows the load: the
+    map shows the ground, not the bucket.
+- v3_cabin (cabin only), before its sim tests: swap change on held-out sim frames cabin 0.95, joints 0.14 (error
+  0.030); real drive same direction 37, 60, 38, 50 % (r +.35 +.51 +.36 +.52), swap change cabin 0.91, joints 0.32.
+  On the real drive the map adds nothing over the cabin camera alone.
+- v3_cabin sim tests against v3_cabin_current (paired, same scenes): sand clean 1072 (+71 ± 52), messy 971 (+3 ± 46),
+  long 4115 (-376 ± 310), empty 362 (-76 ± 93); worst tenth clean 463 (223), messy 309 (271); stalls over 6 s 1, 4, 2, 6
+  = 13 (15). Empty bucket carried to the dump 16 of 20, dug again 3, one never loaded.
+- Conclusion of the height-map test: on v3's data the front map helps neither with the arm camera (not kept, above) nor
+  without it (the cabin-only model is as good in sim and on the real drive). Only the arm camera tells a model whether
+  the bucket holds sand. (Superseded the same day, see the second drive: the person drops the empty-bucket check and
+  makes cabin + front map the main candidate.)
+- Measured before the new models exist (old models of sand_splat_01; tools: training/real_audit/replay_maps.py,
+  loop/tools/swap_inputs.py):
+  - held-out sim frames of v3's data, swap change: v3_cabin_arm cabin 0.50, arm 0.77, joints 0.02; old
+    cabin_arm_current cabin 0.22, arm 0.60, map 0.12, joints 0.25.
+  - the real drive with the real maps: the old ResNet map models react to the real map (swap change 0.29 cabin_current,
+    0.36 cabin_arm_current; as tokens 0.02), but agree with the human only a little better than with a map from another
+    moment (tilt same direction 35 vs 29 % and 31 vs 28 %, lift and scoop within 1-3 points). Raising the real map by
+    17 mm to the sim's level changes nothing: they read the shape, not the height. v3 reproduces its table (38, 59, 27,
+    52 % same direction).
+
+## Joint hiding 0.15 instead of 0.45 (2026-12-21, supervised; the person asked, written before the runs)
+- Person: "Should we drop the 45% joint value cut to 10-20%? Note that I don't want to feed slew IMU to the model, slew
+  needs to be vision only!" Slew is not an input and stays out: the state is lift, tilt, scoop (training/inputs.py),
+  and the robot's vla_act.py refuses a state with slew in it.
+- Measured: at 0.45 the model has dropped the joints, swap change 0.02 on held-out sim frames and 0.08 on the real drive
+  (old cabin_arm without hiding 0.24-0.49). The real joint angles are good: IMU fusion, SD 0.003-0.004 deg when still,
+  slow drift; constant offsets not measured yet (REAL_NOISE.md). The main failure, a loaded bucket on the pit floor,
+  and the weak real dumps are both states the joint angles show directly. Risk: the expert's commands follow from the
+  joints, so a model can read the cycle off them and ignore the sand (the reason for hiding in the first place).
+- Model: v3_cabin_arm_hide15, v3's data and recipe with hide_joints 0.15 (logs/loop/chain/joints_v3.sh), after the map chain.
+- Keep rule to replace v3 as the model for the real machine, all of, against v3 in the same scenes: it uses the joints
+  (swap change at least 0.10); stalls over 6 s in the four suites at most 6 (v3: 11); sand mean in clean, messy and long
+  not lower by more than the paired standard error; worst tenth in clean and messy at least 90 % of v3's (607, 504; messy
+  has constant joint offsets of 0.7 deg, three times the training noise); empty bucket dug again in at least 18 of 20;
+  on the real drive, same direction as the human in lift, tilt and scoop not lower than v3's by more than 5 points.
+- Results (2026-12-21; v3_cabin_arm -> v3_cabin_arm_hide15, same scenes; paired difference ± standard error). Training
+  eval loss 0.1277.
+  - joints: swap change 0.09 on held-out sim frames (v3 0.02), 0.28 on the real drive (v3 0.08). Not met in sim (0.10),
+    met on the real drive.
+  - stalls over 6 s: clean 2, messy 3, long 3, empty 1 = 9 (v3 11). Not met (at most 6).
+  - sand: clean 1196 (+43 ± 23), messy 1144 (+14 ± 32), long 4443 (-224 ± 220). Long lower by just over the standard
+    error: not met, by a hair.
+  - worst tenth: clean 812 (limit 546) met; messy 376 (limit 454) not met.
+  - bucket on the pit floor: clean 2.1 % (-1.7 ± 1.0 points), messy 3.9 % (+1.2 ± 0.9), long 1.6 % (-1.3 ± 0.5).
+  - empty bucket: moot, the check is gone (the person's decision, below).
+  - real drive, same direction as the human (slew, lift, tilt, scoop): 38, 59, 24, 49 % against v3's 38, 59, 27, 52.
+    Met (within 5 points).
+- Verdict: NOT KEPT (stalls, messy worst tenth, sim joint use). Lower hiding does make the model use the joints, on
+  real frames more than in sim; the next main candidate is cabin + front map (below), where the same setting can be
+  tried at no extra cost.
+
+## First drives of v3 on the real machine (2026-12-21; the person drove, analysis only)
+- Person: "I did the initial drives on real machine, very promising! couple bugs I can see directly: 1. arm pull command
+  while in soil is too small, robot gets stuck (no obstacle). 2. dumping accuracy is not the best."
+- Run A0_110828 (robot ~/act-live; copied to /data/datasets/act-live-2026-12-21 with the control log and H.264 crf 16
+  videos made on the robot, the raw Y8 stays there): bundle act-v3_cabin_arm, --live --enable-slew --log, 408 s, the
+  model 292 s, the person 116 s in 20 takeovers. Inference 17 ms, camera to plan 45 ms (medians). Arrays:
+  logs/loop/real_live/A0_110828_samples.npz. Slew is not a model input; its command reaches the valve by --enable-slew.
+- Arm pull in the sand (teeth below -3 cm; loop/tools/arm_pull_response.py): for one command the arm moves about as
+  fast in the sim's sand as on the real machine (0.25-0.35: 0.9 vs 0.4 deg/s; 0.35-0.45: 3.3 vs 4.1 deg/s), so the
+  dead zone and the sand's hold match. The commands do not: v3 pulls with a median 0.39 in sim (9 % under 0.35) and
+  0.21 on the real machine (92 % under 0.35), where the arm stands still. Eight stops of 1.5 s or more, 34 s, pulling
+  0.08-0.30 with the boom at 0; all but one ended by a takeover. It never raises the boom to free the bucket. The person
+  pulls with a median 0.84 (46 % at 0.9 or more, human-driving-demo001) and 1.00 in today's takeovers. The expert's
+  cap allows a full arm-in, but its proportional opening (0.30 + 1.2 x error) gives about 0.4 near each of the eight
+  close scoop targets.
+- In the sand per stroke (loop/tools/scoop_activity.py, 30 Hz): expert 2.6 s, arm-in 0.39, 2 valve reversals, valve
+  travel 1.73/s; v3 in sim 3.2 s, 0.39, 2, 1.59/s; the person 3.3 s, 0.84, 1, 1.79/s; v3 real 3.4 s, 0.24, 1, 0.98/s.
+- Dumps: five by the model. Once over the container the sand lands in it (slew 99-110 deg). The slew stop is the
+  problem: the model stopped at 63-117 deg, crept on from short stops and slid past far ones; the person corrected it
+  five times to 98-100 deg and stopped the first dump over the near rim (108 deg).
+- Cause, found in the PWM log: the PWM layer moves any non-zero command to the valve's dead-band edge (slew 1592 or
+  1682 us, centre 1638), and the model's zero is a float under 0.005 (slew 45 % of model samples, 13 % more under
+  0.02; boom 42 + 14 %). The slew valve sat at its edge for 131 s of 292. That does not start a still slew, but keeps
+  a turning one going at about 10 deg/s for up to a second: after the model closes from 10-18 and 18-40 deg/s the slew
+  slides on 4.6 and 14 deg (medians), after the person's pad zero (the centre) 1.9 and 4.2 deg. The 2 % gate for exactly
+  this (servo_config.yaml, kp-ros 1a613d8, 2026-08, pi0.5) was set to 0 on 2026-10-16 "for when a policy needs it again".
+- Also seen: the sim's slew has no dead zone (0.05 gives 4 deg/s, 0.1 gives 12 deg/s, slides under 1 deg after
+  closing); on the real machine short commands under 0.3 barely move it (0-3 deg/s), held ones from about 0.1 do.
+  Start delay to 2 deg is alike (sim 300-333 ms, real 360-380 ms).
+- Next iteration, the person's changes to the expert (2026-12-21): "the expert could use much larger pull commands. I
+  believe me manually driving pull ~max"; "the current expert tries to track sand surface really good, no really need
+  for that. Rather single (or max few) smoother curve while in sand. Less valve activity that way and faster scoop."
+  Baseline above (expert 2.6 s in the sand, arm-in 0.39). Keep rule to be written with the change, before its runs.
+- Proposed to the person, not done: the 2 % gate back on slew, boom, arm and bucket in the robot's jetson profile.
+- Person: "note that slew is fully electrical. Do you need I should train the slew model better, as current one has tiny
+  dataset!!!" The edge of channel 2 (44/45 us) is the slew motor driver's dead band, not a valve's.
+- The sim's slew network (Isaac-hydraulic-actuator models/slew, 32x32, 0.6 s of commands) driven by the real commands,
+  2 s windows (loop/tools/slew_replay.py): the person's drive 2.2-2.9 deg median error after 2 s (p90 4-8), slides
+  after closing real 3-7 deg, sim 2-4; today's model drive 3.2 deg (p90 9.2), slides real 11.4, sim 2.7 (the near-zero
+  commands that hold the driver at its edge, which no teleop data has). Held small commands are nearly absent from the
+  real data (1 window of 0.2-0.3, none under 0.2), so the network's answer there is a guess: in sim 0.05 turns it at
+  4 deg/s and 0.1 at 12, on the real machine held 0.05-0.10 does not move it.
+
+## Second drive of v3 on the real machine (2026-12-21; the person drove, analysis only)
+- Person: "i took another dataset to catch more issues: 1. empty bucket check does not work, we should skip it for now.
+  Model dumps full buckets. 2. when approaching dig, model sometimes "resets" back up, why is that?"
+- Run A0_112842_2 (copied like the first), 361 s: the model 288 s, the person 72 s. Arrays
+  logs/loop/real_live/A0_112842_2_samples.npz.
+- Full buckets dumped: five of the model's eight dumps went into the pit (slew 5-48 deg, teeth 18-25 cm up), three of
+  them right after the lift without any slew; the arm camera shows a heaped bucket before each. This is the expert's
+  empty-bucket path: under 150 ml (or a load vanished, collection only) in swing or carry it drops the carry and plans a
+  new cycle (raise, swing back, reach with the bucket opening to the approach angle), so a full bucket read as empty
+  is opened over the pit.
+- Approach resets: the model lowers the boom in bursts of 0.5-1 s at +0.40, the bucket ends 1-7 cm over the sand,
+  below the expert's approach height (8 cm over the entry point), then raises it at -0.40 for 0.5-2 s and comes down
+  again. The boom's speed for a command is the same in sim and real (lowering 0.4-0.5: 12.9 vs 11.7 deg/s), so it is not
+  the dynamics. Approaches with a boom lower-to-raise reversal in the 6 s before the cut: expert in sim 9 % (33), v3 in
+  sim 12 % (40), the person 12 % (26), v3 real 44 % (16). The expert's approach is a chain of stops (reach out with the
+  boom up, hover 7 cm over the highest sand, 8 cm over the entry, then penetrate), each reached joint by joint; the
+  model learned the upward correction from it and on real images misjudges the bucket's height four times as often.
+- Next iteration, added: no empty-bucket check (no redigs, no vanishing loads; policy_empty and its keep criterion go),
+  the person's decision; and, proposed, the approach as one smooth descent from the reach into the cut, with the
+  scoop curve the person asked for, so the data has no "back up to the approach height" mode.
+- Person: "robot needs to stay as is, as the hydraulic model is tied to its current state! The heightmap idea is exactly
+  good for this kind of workflow, as sim/irl looks very much the same. Thats why i was thinking cabin + heightmap would
+  be the best bet!" Decisions: no change to the robot's servo or controller settings (the 2 % gate proposal is
+  withdrawn; near-zero commands are to be handled on the model side); cabin + front map is the main candidate for v4.
+- Why it fits what the drives showed: with no empty-bucket check the arm camera's one unique job is gone; the approach
+  resets are a height misjudgment on real images, and the front map gives that height directly; the floor stall (a
+  loaded bucket on the pit floor) shows in the map; sim and real maps were alike (field of view, holes 50 vs 54 %,
+  17 mm offset that changed nothing). On real frames v3_cabin_current leans on the map (swap change 0.65) and a map
+  from another moment costs it 11-12 points of agreement with the person.
+- Open points for that candidate: in sim on v3's data it dug about 150 ml less per scene than v3 and stood still at
+  the start pose for 6-20 s in 7 scenes; the live runtime on the robot takes no map yet (vla_act.py cameras only,
+  the recorder takes no depth).
+
+
+## it005 (2026-12-21, supervised; the person asked for the expert changes, written before the suites)
+- Person: "the expert could use much larger pull commands. I believe me manually driving pull ~max"; "the current
+  expert tries to track sand surface really good, no really need for thath. Rather single (or max few) smoother curver
+  while in sand. Less valve activity that way and faster scoop"; "empty bucket check does not work, we should skip it
+  for now"; and the approach resets (second drive, above). "Use this time to get the the expert ready for collection
+  runs (Smoother motions, more agressive arm pull, the ideas discussed today.)" Collection waits for the person's new
+  slew model.
+- Changes, dig_expert.py (AutoDig, DigExpert.drive/vary/_mark/__call__; locked parts unchanged):
+  1. Scoop led by the arm: arm in at ARM_PULL 0.9 the whole stroke (the person's median 0.84); the boom and bucket
+     aim at the planned cut SCOOP_LEAD (10 %) ahead of the arm's progress and only ever raise and curl, gain 3/rad.
+  2. One cut: a straight line from full depth at the entry to the sand at the exit, measured from the line between the
+     sand at the entry and at the exit, not from the sand at every point; depth 0.075 -> 0.065 m.
+  3. A full bucket (FULL_ML 1100 ml, the sim's count) ends the scoop and is curled out where the arm is: with the arm
+     at 0.9 the bucket was 90 % full at 55-58 % of the stroke and was dragged full for the rest (about 2.5 s).
+  4. Approach: from the reach (boom still up) one descent straight to 2 cm over the entry, done at 1.5 cm over it;
+     the boom is never raised on the way down; the hover stop over the highest sand is gone. Phase name kept
+     ("approach") for the locked takeover rooms.
+  5. No empty-bucket check: no redig, no vanishing loads (vary refuses empties > 0); a scoop under 150 ml is carried and
+     poured like any other and only its dig is left out of the training data.
+- Probes on the same scenes (loop/tools/expert_style.py, seed 900000, 8 model minutes each, phase-based measures):
+    expert                  sand ml  cycles  s in sand  arm in  reversals in sand  valve travel/s  cycle s  approach backs up
+    it004                     9687     19       6.7      0.36          6               1.05         23.2      0 of 19
+    1+4+5, real-scoop depth  13868     17       6.6      0.90          3               0.72         25.2      2 of 17
+    + boom/bucket gain 3     13934     17       6.8      0.90          3               0.79         25.6      0 of 17
+    + straight cut 6.5 cm    14307     17       7.0      0.90          3               0.82         25.3      0 of 17
+    + full at 1100 ml        13124     18       4.1      0.90          3               0.85         24.1      0 of 18
+    + full at 1000 ml        12940     18       3.4      0.90          3               0.84         23.9      0 of 18
+  Bucket and boom at full stick in the scoop (not kept): no change (scoop 6.36 vs 6.39 s). The person's strokes: 3.3 s
+  in sand, arm 0.84, 1 reversal. Chosen: full at 1100 ml, the fast scoop asked for, +35 % sand over it004; the whole
+  sweep pours 9 % more but drags a full bucket for half its 6.4 s scoop. Boom reliefs rise (5 -> 19 in 18 cycles):
+  the full bucket is curled out from depth.
+- Keep rule, all of, against it004 (same sand), expert_clean and expert_long: sand mean not lower by more than the
+  paired standard error; no stall over 6 s; phase timeouts at most 2 more; bucket on the pit floor at most 1.0 % of
+  the time. And in the probe above (seed 900000): arm in at least 0.8, reversals in sand not above it004's, no
+  approach backing up, seconds in sand below it004's.
+- Results (it004 -> it005, expert_clean, same scenes; paired difference ± standard error): sand 1146 -> 1549 ml
+  (+403 ± 42), worst tenth 771 -> 1077; stalls over 6 s none, phase timeouts none; bucket on the pit floor 0.4 ->
+  6.1 % of the time (+5.7 ± 0.7 points), longest 6 s. Not met: the pit floor. expert_long stopped after 3 minutes
+  (logs/loop/results/it005/expert_long_stopped), the verdict did not depend on it.
+- Verdict: NOT KEPT, the bucket on the pit floor 6.1 % against at most 1.0 %. Cause (probe with the plan's teeth
+  height, logs/loop/expert_style/diag_900000): every floor frame is in the scoop; the arm at 0.9 drives the bucket
+  down onto the floor while the boom, at full raise and its target 5-10 cm higher (relief), cannot lift it against
+  the arm and the sand. The 10x video made before the suite (logs/loop/videos/expert_it005_10x.mp4, also on the
+  person's desktop) shows it005.
+
+## it006 (2026-12-21, supervised; it005 with the arm eased near the pit floor, written before the suites)
+- Change against it005: in the scoop the arm pull goes from ARM_PULL 0.9 down to 0.35 of it (0.32) over the 1.5 cm
+  below the cut's lowest point, and that point is 2.5 cm over the floor instead of 1.2 (floor_clearance). Tried on the
+  same probe (seed 900000, 8 model minutes; hard floor = teeth within 4 mm of the lowest any teeth reach):
+    variant                                         sand ml  s in sand  scoop arm p10/50/90   at the hard floor
+    it005                                            13124      4.1      0.90 always            8.5 % of frames
+    eased whenever under the planned cut             10646      5.3      (median 0.43 in sand)  1.0 %
+    eased near the floor, lowest point 1.2 cm up     13231      3.3      0.32/0.55/0.90         0.27 %
+    eased near the floor, lowest point 2.5 cm up     13506      3.7      0.32/0.58/0.90         0.0 %   <- chosen
+    same, least pull 0.54 instead of 0.32            13229      3.3      0.54/0.54/0.90         5.6 %
+  In the sim the boom lifts the bucket off the floor only once the arm is near its dead zone; at 0.54 it stays down.
+  The person's strokes: 3.3 s in sand, arm 0.84; the it004 expert's arm 0.36.
+- Keep rule, all of, against it004 (same sand), expert_clean and expert_long: sand mean higher by more than the paired
+  standard error; no stall over 6 s; phase timeouts at most 2 more; bucket on the pit floor at most 1.0 % of the time.
+- Results (it004 -> it006, same sand; paired difference ± standard error):
+  - sand: clean 1146 -> 1543 ml (+397 ± 46), worst tenth 771 -> 1032; long 4674 -> 5942 (+1270 ± 230), worst tenth
+    3186 -> 3501. Met.
+  - stalls over 6 s none, phase timeouts none. Met.
+  - pit floor: clean 0.4 -> 0.2 % (-0.2 ± 0.2 points), long 0.8 -> 0.2 % (-0.6 ± 0.5), longest 1 s. Met.
+  - cycles/min 2.00 -> 2.00 (clean) and 2.16 -> 2.16 (long); reversals 31.6 and 32.1 per minute over the whole cycle;
+    the bucket stays curled near its end stop longer while carried (long: +10 ± 5 s near an end stop per scene, the
+    heaped bucket held shut).
+- Verdict: KEEP, every criterion met. Video for the person: logs/loop/videos/expert_it006_10x.mp4 (seed 2, 4-scoop
+  episodes, half with drawn starts, no vanishing loads; also on the desktop, replacing it005's). Collection waits for
+  the person's new slew model; collection must drop "empties" from --expert-variety (vary refuses it).
+
+## it007 (2026-12-21, supervised; the person watched it006's video, written before the suites)
+- Person: "Video you sent, goes kinda deep into the sand dont you think". Measured (loop/tools/weak_digs.py stats, seed
+  521000, 20 model minutes, as in it004; deepest point of each cut below the sand as it was before the plan):
+    expert                                          cuts  deepest median (p10-p90)  load ml mean  teeth under 1 cm from the floor  s/dig
+    it004                                             48       6.5 (4.9-7.2)            643          4                             16.7
+    it006                                             36      11.0 (6.4-18.0)          1032         10                             16.5
+    it006 planned 4.5 cm                              36      10.7 (6.0-16.8)          1048          9                             16.2
+    A: eased 3 cm under the plan, planned 4.5 cm      48       8.6 (5.4-12.8)           937          9                             15.4
+    B: eased 2 cm under the plan, planned 4.5 cm      44       7.8 (5.0-12.1)           834          7                             15.4
+    C: eased 3 cm under the plan, planned 6.5 cm      40       9.8 (5.6-11.9)           921          9                             15.6
+    A + boom raise against the dive (not kept)        42       8.8 (5.0-11.6)           943          8                             15.3
+  The person's strokes: 8.1 (5.1-10.1). The planned depth hardly matters: at 0.9 the arm drags the bucket down under
+  the plan and the boom does not hold it, even at full raise (A + boom: boom at full stick, the arm eased as far).
+- Change against it006 (A): in the scoop the arm is also eased when the teeth are under the planned cut, from full
+  pull at 3 cm under to 0.35 of it at 5 cm under; planned depth 0.065 -> 0.045 m. Probe (seed 900000, 8 model
+  minutes): sand 12238 ml (it006 13506, it004 9687), 4.7 s in sand (3.7, 6.7), scoop arm p10/50/90 0.32/0.49/0.65
+  (it006 0.32/0.58/0.90), reversals in sand 3, cycle 22.6 s, no approach backing up, no frame at the hard floor.
+  So in the sim a cut as deep as the person's comes with an arm near 0.5, not 0.84: at full pull the sim's bucket
+  dives; the person's real strokes pull 0.84 at 8 cm.
+- Keep rule, all of, against it004 (same sand), expert_clean and expert_long: sand mean higher by more than the paired
+  standard error; no stall over 6 s; phase timeouts at most 2 more; bucket on the pit floor at most 1.0 % of the time.
+- expert_clean (it007 code, started 15:50): sand 1431 ml (worst tenth 1006), paired vs it004 +284 ± 33, floor 0.1 %, no
+  stall over 6 s, no timeouts, 2.00 cycles/min; vs it006 -113 ± 26 (the shallower cut). Passes its clean half.
+- expert_long: not valid. The suite's one process imported dig_expert.py at 16:23, after the first it008 stroke edits
+  were in the file; stopped, partial rooms kept in results/it007/expert_long_mixed_code. Lesson: never edit
+  dig_expert.py while a suite that has yet to start is queued behind a running one.
+- Verdict: the person liked the video (kept in spirit); the code is superseded by it008 before a long run.
+
+## it008 (2026-12-21, supervised; the person asked for smooth motions, written before the suites)
+- Person: "try to minimize the valve switching activity while driving, smooooth motions are the key" and "There might
+  be a need to ditch pid control in the expert, and rather generate custom controller for the smooth beautiful motion".
+- Measured first (loop/tools/valve_switching.py; demo001 is the person, 8.9 min, 25 cycles; it007 probe seed 900000):
+    per cycle / share                    person   it004   it007
+    openings per cycle                    19.4     24.2    18.2
+    pauses (all valves shut 0.3-3 s)       0.0      0.8     0.7
+    two or more valves open               57 %     38 %    46 %
+    rise to 90 % of the peak             0.37 s   0.07 s  0.17 s
+    median peak (full stick)          0.83 (41 %) 0.47 (0 %) 0.68 (0 %)
+  The person does not switch less; they open each valve in a slow ramp to a high level, keep several open at once and
+  never stop between motions. Per valve (native valve signs are the sim's; CANON in training/real_audit is the
+  /excavator/command sign, which reverses boom and arm): slew full, boom lower 0.47 / raise 0.77, arm 0.78 both ways,
+  bucket full; ramps 0.2-0.67 s.
+- The valve models out of the sand (new loop/tools/valve_bench.py, no sim): above about 0.6 the boom, arm and bucket
+  barely speed up; they share their flow (a lowering boom all but stops the arm and bucket; arm in or curl stops the
+  boom raise); the slew is on its own. Speed curves per joint and direction are now in dig_expert.SPEEDS.
+- Change: outside the scoop every move is one stroke per joint (class Stroke): cosine ramp to the person's level for
+  that valve and direction, hold, cosine ramp shut timed from the joint's predicted travel (valve delay + the rest of
+  the ramp, scaled by its measured speed when it runs slower); up to 2 corrections just past the dead zone. The next
+  move starts once every stroke would start closing within 1 s, if the corner it cuts clears the scene like the plan's
+  own path (DigExpert._path_clear) and it starves no running stroke; the move over the container waits for its joints.
+  The curl also raises the boom 4 cm. In the scoop the bucket curls feed-forward at the cut's rate for the arm's pull.
+- Probes (seed 900000, 3 model minutes; it007 numbers from its 8-minute probe):
+    version                                     ml/3min  cycle s  openings/cycle  pauses  2+ open  rise   peak (full)
+    s2: strokes, early hand-over                  4181    17.7       18.3          1.4     61 %   0.20 s  0.75 (22 %)
+    s3: + wider carried-bucket tolerance, fixes   4302    16.9       17.8          0.1     59 %   0.33 s  0.79 (22 %)
+    s4: + no starving hand-over, bucket feed      4356    16.9       16.2          0.3     57 %   0.33 s  0.80 (27 %)
+  it007 ran 1530 ml/min over 8 minutes (4590 per 3).
+- Keep rule, all of, against it004 (same sand), expert_clean and expert_long: sand mean higher by more than the paired
+  standard error; no stall over 6 s; phase timeouts at most 2 more; bucket on the pit floor at most 1.0 % of the time.
+  And against it007's probe: pauses per cycle and rise time closer to the person's, two or more valves open within 10
+  points of 57 %; cut depth median within 2 cm of the person's 8.1.
+- Then (same probe, 3 model minutes):
+    version                                               ml/3min  cycle s  openings/cycle  pauses  2+ open  peak (full)
+    s5: person's per-direction levels and ramps,            4676    17.9       17.0          0.0     54 %   0.80 (23 %)
+        loaded swing corner 6 cm over the sand
+    s6: + swing only once the lift's strokes close,         5243    19.2       17.2          0.1     51 %   0.79 (25 %)
+        valves handed from one cycle's plan to the next
+    s7: + reach sets the arm and bucket for the entry       5113    18.3       15.7          0.0     52 %   0.80 (30 %)
+        (approach = boom alone), bucket opens on the swing back
+  The 8-minute s4 probe showed the cost of swinging early: 11051 ml in 23 cycles against it007's 12238 in 19; the full
+  bucket lost 267 ml at the median while swinging with the boom still raising from 7-10 cm over the rim (it007: 155,
+  s6 147). Cut depth (s4, seed 521000, 20 min): 9.1 cm median (5.7-12.1), 56 cuts, load 956 ml; it007 8.6 (5.3-12.8).
+  In s7 almost every valve opens once per motion (raise: boom; swing back: slew and bucket; reach: arm; approach: boom;
+  scoop: boom, arm and bucket, each continuous; carry: boom and arm; dump: bucket; clear: boom).
+- it008 = s7 (dig_expert.py as of 17:04, suites started then). Suites run on it unchanged.
+- it008 probe (seed 900000, 8 model minutes): sand 13132 ml in 22 cycles (it007 12238 in 19), cycle 19.7 s, no stall or
+  timeout; 15.6 openings per cycle, pauses 0.0, two or more valves open 47 %, rise 0.27 s to a median peak 0.80 (full
+  stick in 31 %). Boom reliefs 12 (it007 1): the curl's own boom raise, which the curl starves, trips the stall timer;
+  the relief continues the same raise. Cut depth (seed 521000, 20 min): 9.0 cm median (5.2-12.4), 56 cuts, load 947 ml,
+  teeth under 1 cm from the floor in 2 cuts (it007 9).
+- Left for it009: in the scoop the arm valve swings 2.0 times a second between 0.3 and 0.6 (it007 1.4, the person's
+  long pulls 0.73): the dive easing and the boom raise it starves form a loop. A 0.3 s low-pass on the pull share
+  (PULL_TAU) gives 0.92 swings/s and 5438 ml in 3 minutes (it008 5113), teeth 0.7 cm deeper; its depth run is due.
+- it009 candidates for the scoop arm's swings (probe seed 900000, 3 min; depth seed 521000, 20 min):
+    D1: pull share low-passed 0.3 s          0.92 swings/s  5438 ml  depth 10.6 cm (6.2-15.1), floor <1 cm in 18 of 58
+        (the lag lets the bucket dive before the arm eases: rejected)
+    D4: ease at once, recover over 0.4 s     1.59 swings/s  5171 ml
+    D2: dive easing over 2-6 cm, not 3-5     0.74 swings/s  5234 ml  depth run due
+- The it008 clean suite died at scene 4 of 40 when the NVMe filled (17:11, "No space left on device" writing the raw
+  logs); partial run kept as results/it008/expert_clean_disk_full, restarted 17:37 on the same file. The person asked to
+  offload old data to the RAID: /data/offload, same paths, symlinks left behind, MANIFEST.txt lists them.
+- Person on it008's video: "I can spot one weird thing in ep1, arm goes really high, almost looks like it snaps up".
+  Found: since s7 the reach swings the arm out to the entry angle with the boom still raised; on a far dig (arm 90 ->
+  25 deg) the bucket arced from 0.20 to 0.53 m, then the boom came down 33 deg. Transit climb above its start: max
+  0.39 m (it007 0.27), fastest 0.18 m/s (0.14). Boom first dips the bucket; together, the lowering boom takes the arm's
+  flow. At a lowering opening of 0.36 the arm keeps 14.6 of 23 deg/s and the boom lowers 6.7 (valve_bench).
+- dev1 (it009 candidate) = it008 + D2 + from the reach on the approach starts once the straight path to the entry
+  clears the sand, and out of the sand a lowering boom opens 0.36 while the arm or bucket still moves (also blends the
+  carry's boom and arm). Probe 3 min: 5596 ml (it008 5113), transit climb max 0.17 m, peak 0.43 m, two or more valves
+  open 55 %, pauses 0.0, scoop arm 0.72 swings/s, no unclear plans. 8-minute probe and depth run due.
+- D2 depth (seed 521000, 20 min): 9.0 cm median (5.4-12.7), 56 cuts, load 914 ml, teeth under 1 cm from the floor in 5
+  (it008: 9.0, 5.2-12.4, 947 ml, 2). Passes the depth rule; floor contact is left to the suites' 1 % rule.
