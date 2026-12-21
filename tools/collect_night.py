@@ -5,8 +5,9 @@
 Each session is a fresh Isaac Sim with new seeds, so a crash or a leak costs at most one session; whatever a broken
 session finished is kept. A session that stops writing for --stale-min is ended and the next one starts. Running the
 same command again continues the dataset. Further arguments go to collect_batched.py, e.g. ``--no-splat`` or
-``--expert-variety '{"starts": 0.5, "empties": 0.12}'``. ``--cycles 2,10`` alternates sessions of short and long
-episodes; --episodes counts the short ones, and long sessions get fewer so that every session lasts about as long.
+``--expert-variety '{"starts": 0.5}'`` (no "empties" since it005: the empty-bucket check is gone). ``--cycles 2,10``
+alternates sessions of short and long episodes; --episodes counts the short ones, and long sessions get fewer so that
+every session lasts about as long.
 
 Afterwards: uv run --script raw_to_lerobot.py /data/datasets/NAME/session_*/raw/env_* --root DIR --repo-id local/NAME
 """

@@ -44,6 +44,9 @@ CARRY_ABOVE = (0.06, 0.10, 0.14, 0.18)  # teeth over the pour height while carry
 # Between cycles the arm travels over the sand: teeth this far above the highest sand in the pit [m], and no
 # link point closer to the sand than SAND_CLEARANCE on the way.
 TRANSIT_ABOVE, SAND_CLEARANCE = 0.07, 0.01
+# A swing that starts before the lift ends keeps the loaded bucket this far above the sand [m]: the heap stands above
+# the bucket, and swings started 7-10 cm over the rim lost 400-540 ml of 1000 against the sand (it008 probe).
+LOADED_CLEARANCE = 0.06
 # The boom always rises at least this much first [m]: after a pour the open bucket hangs just over the container.
 RAISE_AT_LEAST = 0.06
 # Transit poses keep this far from the joint stops [rad]: over a tall heap the hover over the dig start comes down
@@ -59,10 +62,86 @@ PACE = 0.7
 # Valves like a careful operator's: proportional opening (gain per rad of error) up to that cap, opened
 # at most VALVE_RISE and closed at most VALVE_FALL per 10 ms tick, so the stick never jumps end to end.
 VALVE_GAIN, SLEW_GAIN, VALVE_RISE, VALVE_FALL = 1.2, 1.5, 0.02, 0.06
+# Through the sand the arm pulls in at this opening the whole way, as the person does (median 0.84, at 0.9 or more
+# half the time); the boom and bucket follow the planned curve at the arm's progress, aiming this share of the cut
+# ahead of it. Point to point at 0.30 + gain x error the arm pulled about 0.4, and the real arm stands still in the
+# sand below about 0.35.
+ARM_PULL, SCOOP_LEAD = 0.9, 0.1
+# ...but eased near the pit floor: full pull down to FLOOR_EASE [m] above the cut's lowest point (floor_clearance
+# over the floor), the least share FLOOR_LEAST at FLOOR_SPAN [m] below that. At full pull the arm drove the bucket
+# down onto the floor (6 % of the time in expert_clean) and the boom, at full raise, could not lift it against the arm
+# and the sand. Easing whenever the teeth were under the planned cut halved the pull and the sand; with the cut's
+# lowest point 1.2 cm over the floor most scoops ran eased along it.
+FLOOR_EASE, FLOOR_SPAN, FLOOR_LEAST = 0.0, 0.015, 0.35
+# ...and eased when the teeth dive under the planned cut: full pull down to DIVE_FREE [m] under it, the least share
+# DIVE_LEAST at DIVE_SPAN [m] further. At full pull the cut went 11 cm deep at the median (18 at the 90th percentile)
+# whatever depth was planned; the person's strokes reach 8.1 (10.1). Raising the boom harder (full stick) against the
+# dive did not hold the bucket up: the arm still had to ease as far.
+DIVE_FREE, DIVE_SPAN, DIVE_LEAST = 0.03, 0.02, 0.35
+# With the arm that quick the boom and bucket open this much per rad behind the curve, and only ever raise and curl:
+# at the usual gain the buried bucket's boom fell behind, the teeth dragged along the pit floor and the bucket
+# overfilled.
+SCOOP_GAIN = 3.0
+# A bucket this full [ml] ends the scoop and is curled out, as an operator stops pulling once the bucket is full;
+# None = sweep the whole cut. The policy sees the heap and the dug hole.
+FULL_ML = 1100.0
+# The way down to the cut ends once the teeth are no more than this above the entry point [m]; it never raises the
+# boom: going back up to a height before cutting taught the model to bob over the real sand (2026-12-21).
+APPROACH_ABOVE = 0.015
 
-# A bucket that comes up with less than this [ml] digs again instead of carrying it (a usual load is 370 to 1000), at
-# most REDIGS times a cycle.
-EMPTY_BELOW_ML, REDIGS = 150.0, 3
+# Out of the sand every move is one stroke per joint, as the person drives (demo001): ramp the valve up to the person's
+# level for that valve and direction, hold it, and ramp it shut early enough that the joint coasts onto its target. All
+# joints of a move run at once, and the next move starts while this one's valves close. Chasing each target with a
+# proportional valve opened in 0.17 s to 0.68, never full, with 0.7 stops per cycle; v3 learned 0.4 taps from it (on the
+# real machine: 0.10 s rise, 4-5 stops per cycle). The person: 57 % of the moving time two or more valves open.
+# Per joint (slew, boom, arm, bucket) and command sign (+, -): stroke level, near the person's median peaks (their
+# native valve signs are the sim's): slew full, boom lower (+) 0.47 and never full, boom raise (-) 0.77, arm in and
+# out 0.78, bucket full (81 % of curls, 72 % of pours).
+STROKE_LEVEL = ((1.0, 1.0), (0.5, 0.8), (0.85, 0.8), (1.0, 1.0))
+# Cosine ramp up [s], the same way: shut to 90 % of the level takes about 0.6 of it. The person's medians: slew 0.5,
+# boom lower 0.33 and raise 0.67, arm in 0.47 and out 0.27, bucket curl 0.20 and pour 0.38 (0.37 over all valves).
+STROKE_RISE = ((0.85, 0.85), (0.55, 0.9), (0.8, 0.45), (0.35, 0.65))
+STROKE_FALL = (0.35, 0.3, 0.3, 0.5)  # and down; the person lets the bucket go over a second
+STROKE_SETTLE = 0.15  # a joint counts as arrived this long after its valve shut [s]
+# A joint that ends a move further off than its tolerance gets up to STROKE_FIXES strokes more, opened just past its
+# dead zone (FIX_LEVEL per joint); the slew to 1 degree where the pour or the cut depends on it, the curled bucket on its
+# way to the container to 6 (fixes at 0.5 hunted 4 degrees either side of it) and the empty one on its way back to 5,
+# everything else 2 degrees. The bucket runs 5 deg/s at 0.33 and 25 at 0.4.
+STROKE_FIXES, FIX_LEVEL, STROKE_TOLERANCE = 2, (0.4, 0.4, 0.42, 0.36), math.radians(2)
+PRECISE_SLEW = ("approach", "carry", "dump", "penetrate")
+CARRIED, RETURNING = ("lift", "swing", "carry"), ("dump", "clear", "raise", "swing back", "reach")
+# The move over the container waits for every joint to arrive before the bucket opens; every other move hands over
+# as soon as all its valves are closing.
+SETTLE_FIRST = ("carry",)
+# The next move starts once every stroke of this one would begin closing within EARLY_S [s], if the corner it cuts
+# clears the scene as the plan's own path does (DigExpert gives each plan the check): the slew is on its own pump and
+# blends with the arm, as the person's swings do. The boom, arm and bucket share their flow: lowering the boom all but
+# stops the arm and bucket, and pulling the arm in or curling stops the boom raise (valve_bench.py).
+EARLY_S = 1.0
+# The swing waits for the lift's strokes to start closing: swung while the boom still raised it, a full bucket lost
+# half its load more on the way (219 ml a cycle against 147, probe seed 900000), even 6 cm clear of the sand.
+LATE_START = ("swing",)
+# A move never starts early when its first strokes would take the flow of strokes still running: an approach lowering
+# the boom while the reach still pulled the arm out finished the reach in the sand, 3 cm under the planned cut.
+# The learned valve models out of the sand (loop/tools/valve_bench.py steps): joint speed [deg/s] at these openings,
+# per joint and command sign, and the delay from valve to joint [s] (the slew also coasts for a while after it shuts).
+OPENINGS = (0.0, 0.1, 0.2, 0.25, 0.3, 0.33, 0.36, 0.4, 0.5, 0.6, 0.7, 0.85, 1.0)
+SPEEDS = (((0, 7.1, 13.5, 16.1, 18.4, 19.6, 20.7, 22.0, 24.8, 26.8, 28.4, 30.0, 30.9),
+           (0, 6.5, 11.9, 14.2, 16.4, 17.5, 18.7, 20.0, 23.0, 25.3, 27.1, 28.9, 30.0)),
+          ((0, 0, 0.1, 1.2, 3.2, 5.5, 8.2, 10.7, 15.4, 16.0, 16.4, 16.8, 17.0),
+           (0, 0.1, 2.8, 6.2, 8.6, 9.1, 9.4, 9.6, 9.9, 10.0, 10.2, 10.2, 10.3)),
+          ((0, 0, 0, 0, 0.4, 2.3, 6.2, 9.9, 19.3, 21.6, 22.2, 22.2, 22.2),
+           (0, 0.1, 2.0, 4.9, 8.1, 9.9, 11.7, 14.6, 19.3, 22.8, 23.2, 24.2, 24.2)),
+          ((0, 0, 0, 0, 1.6, 5.1, 15.9, 29.9, 38.9, 41.1, 42.6, 44.0, 44.0),
+           (0, 0, 0.4, 0.8, 5.0, 8.9, 14.8, 19.5, 28.3, 35.4, 39.3, 39.3, 39.3)))
+LAG = (0.2, 0.1, 0.1, 0.1)
+# The bucket curls out of the sand with the boom raising this much [m of teeth height], in the same move.
+CURL_RISE = 0.04
+
+# A scoop that comes up with less than this [ml] (a usual load is 370 to 1000) is carried like any other, but its dig
+# is left out of the training data. There is no empty-bucket check: on real images the model read full buckets as
+# empty and poured them back into the pit (2026-12-21).
+EMPTY_BELOW_ML = 150.0
 # A loaded bucket stuck on the pit floor: the teeth rise at least FINISH_RAISE [m] before it curls shut, and keep
 # FINISH_CLEAR [m] from the floor while it does.
 FINISH_RAISE, FINISH_CLEAR = 0.015, 0.015
@@ -94,13 +173,95 @@ def _wrap(angle):
     return (angle + math.pi) % (2 * math.pi) - math.pi
 
 
+def joint_speed(joint, sign, opening):
+    """Joint speed [rad/s] out of the sand for a valve opening (SPEEDS); ``opening`` may be an array."""
+    return np.radians(np.interp(np.abs(opening), OPENINGS, SPEEDS[joint][0 if sign > 0 else 1]))
+
+
+class Stroke:
+    """One valve's opening as an operator moves a stick: a cosine rise to a level, a hold, a cosine fall to shut."""
+
+    def __init__(self, rise, fall):
+        """``rise``: ramp-up times [s] for a + and a - stroke; ``fall``: ramp-down time [s]."""
+        self.rises, self.rise, self.fall_s = rise, rise[0], fall
+        self.state, self.value, self.sign, self.level, self.fixes = "done", 0.0, 0.0, 0.0, 0
+        self._t, self._from, self._pending, self.free, self.held = 0.0, 0.0, None, False, 0.0
+
+    @property
+    def active(self):
+        return self.state in ("rise", "hold", "fall")
+
+    def adopt(self, value):
+        """Take over a valve another controller left open, and close it from there."""
+        self._pending, self.free = None, False
+        if value:
+            self.state, self.sign, self.level, self.value = "hold", float(np.sign(value)), abs(value), value
+            self.fall()
+        else:
+            self.state, self.value = "done", 0.0
+
+    def start(self, sign, level, fix=False):
+        """Rise to ``level`` in direction ``sign``, from the present opening when it already points that way."""
+        if self.active and self.sign != sign and self.value:
+            self._pending = (sign, level, fix)  # reverse only once shut
+            self.fall()
+            return
+        self.fixes = self.fixes + 1 if fix else self.fixes
+        self.rise = self.rises[0 if sign > 0 else 1]
+        self._from = abs(self.value) if self.sign == sign and self.active else 0.0
+        self.sign, self.level, self.state, self._t, self.held = sign, level, "rise", 0.0, 0.0
+        self._pending, self.free = None, False
+
+    def fall(self):
+        if self.state in ("rise", "hold"):
+            self.state, self._t, self._from = "fall", 0.0, abs(self.value)
+
+    def finish(self):
+        """No move for this valve: let any opening fall shut."""
+        self._pending = None
+        self.fall()
+
+    def to_shut(self, dt=0.01):
+        """The openings from now until shut if the valve started closing now (or the rest of its fall)."""
+        if self.state in ("rise", "hold"):
+            t, start = np.arange(1, int(self.fall_s / dt) + 1) * dt, abs(self.value)
+        elif self.state == "fall":
+            t, start = np.arange(self._t + dt, self.fall_s + dt / 2, dt), self._from
+        else:
+            return np.zeros(0)
+        return start * (1 + np.cos(np.pi * np.minimum(t / self.fall_s, 1))) / 2
+
+    def step(self, dt):
+        self._t += dt
+        if self.state == "rise":
+            share = min(self._t / self.rise, 1.0)
+            self.value = self.sign * (self._from + (self.level - self._from) * (1 - math.cos(math.pi * share)) / 2)
+            if share >= 1.0:
+                self.state = "hold"
+        elif self.state == "hold":
+            self.value, self.held = self.sign * self.level, self.held + dt
+        elif self.state == "fall":
+            share = min(self._t / self.fall_s, 1.0)
+            self.value = self.sign * self._from * (1 + math.cos(math.pi * share)) / 2
+            if share >= 1.0:
+                self.state, self._t, self.value = "settle", 0.0, 0.0
+                if self._pending:
+                    pending, self.state = self._pending, "done"
+                    self.start(*pending)
+        elif self.state == "settle" and self._t >= STROKE_SETTLE:
+            self.state = "done"
+
+
 _numbers = itertools.count()  # tells plans apart
 
 
 class AutoDig:
     """Follow a real scoop's teeth path below the local sand surface, then curl, lift, swing, pour and return."""
 
-    def __init__(self, rig, surface=None, *, azimuth=None, far=None, reach=0.09, depth=0.075, floor_clearance=0.012,
+    corner_clear = None  # (from, to, next phase name) -> whether that straight joint path clears the scene
+    _arm_in = _curl = 1.0  # command signs that pull the arm in and curl the bucket; __init__ reads them off the cut
+
+    def __init__(self, rig, surface=None, *, azimuth=None, far=None, reach=0.09, depth=0.045, floor_clearance=0.025,
                  swing_deg=28.0, dump=None, carry_above=0.06, start=None, transit=None):
         """``surface(xy)`` gives the sand height; ``depth`` is the deepest cut below it [m].
 
@@ -128,14 +289,23 @@ class AutoDig:
             return max(sand - below, self.bottom)
 
         self.entry = cut(0, 0)
-        # Over a heap, come in above its top first and then down onto the cut, rather than through its side.
         peak = max(cut(travel, 0) for travel in np.linspace(0, SCOOP_LENGTH, 10))
-        above = [(far, peak + 0.08, 55, 0)] if peak > self.entry + 0.02 else []
+        # One smooth cut: from the full depth the teeth rise straight to the sand at the exit while the bucket curls as
+        # in the real scoop, measured from the line between the sand at the entry and at the exit, not from the sand
+        # at every point; an operator does not trace the bumps. The real scoop's long deep stretch, pulled at
+        # ARM_PULL, filled the bucket a third of the way in and dragged it full for the rest.
+        exit_sand = cut(SCOOP_LENGTH, 0)
+
+        def line(travel, below):
+            return max(self.entry + (exit_sand - self.entry) * travel / SCOOP_LENGTH - below, self.bottom)
+
         # (radius, height, bucket floor angle below horizontal [deg], swing [deg]); the teeth lead when it is steep.
+        # The transit reaches out above the highest sand, so the way down goes straight onto the entry point.
         task = [
-            ("approach", [*above, (far, self.entry + 0.08, 55, 0)]),
-            ("penetrate", [(far, self.entry + 0.02, 55, 0), (far - 0.02, cut(0.02, depth), 45, 0)]),
-            ("scoop", [(far - travel, cut(travel, share * depth), angle, 0) for travel, share, angle in REAL_SCOOP]),
+            ("approach", [(far, self.entry + 0.02, 55, 0)]),
+            ("penetrate", [(far - 0.02, line(0.02, depth), 45, 0)]),
+            ("scoop", [(far - travel, line(travel, (1 - travel / SCOOP_LENGTH) * depth), angle, 0)
+                       for travel, _, angle in REAL_SCOOP]),
         ]
         guess = rig.initial.copy()
         self.phases, self.ik_error = [], 0.0
@@ -157,6 +327,9 @@ class AutoDig:
         limits = rig.limits
         curl = guess.copy()
         curl[3] = max(curl[3], min(curl[3] + math.radians(self.teeth(curl)[1] + 75), limits[3, 1] - CURL_SHORT))
+        risen = self.teeth(curl)[0][2] + CURL_RISE
+        curl[1] = least_squares(lambda boom: self.teeth(np.array((curl[0], boom[0], *curl[2:])))[0][2] - risen,
+                                curl[1], bounds=(limits[1, 0], limits[1, 1])).x[0]
         lift = curl.copy()
         carry = rim + 0.20 if dump is None else dump[1] + POUR_ABOVE + carry_above
         lift[1] = least_squares(lambda boom: self.teeth(np.array((lift[0], boom[0], *lift[2:])))[0][2] - carry,
@@ -207,24 +380,30 @@ class AutoDig:
             if self.teeth(np.array((q[0], boom, *q[2:])))[0][2] > self.teeth(q)[0][2]:  # never lower in a raise
                 q[1] = boom
             lead.append(("raise", [q.copy()]))
-            if abs(q[0] - self._slew0) > math.radians(3):
-                q[0] = self._slew0
-                lead.append(("swing back", [q.copy()]))
-            hover, error = self._solve((far, high, 55, 0), q)
-            self.ik_error = max(self.ik_error, error)
-            # Reach out with the boom still up, then lower it: the boom is quicker than the arm, and lowered first
-            # it dipped the half-extended bucket into the sand on the way.
-            out = hover.copy()
+            # Reach out with the boom still up, then come down in one go: the boom is quicker than the arm, and
+            # lowered first it dipped the half-extended bucket into the sand on the way. The arm and bucket go
+            # straight to their angles for the cut's entry, so the way down is the boom alone (lowering it takes their
+            # flow; they came after it in small strokes), and the bucket opens on the swing back, as the person's
+            # pour runs on into the swing back.
+            out = self.phases[0][1][0].copy()
             out[1] = q[1]
-            self.phases = [*lead, ("reach", [out, hover]), *self.phases]
+            if abs(q[0] - self._slew0) > math.radians(3):
+                q[0], q[3] = self._slew0, out[3]
+                lead.append(("swing back", [q.copy()]))
+            self.phases = [*lead, ("reach", [out]), *self.phases]
         q = self.phases[-1][1][-1]
         self._raise = 1.0 if self.teeth(q + (0, 0.01, 0, 0))[0][2] > self.teeth(q)[0][2] else -1.0
-        scoop = dict(self.phases)["scoop"]
-        arm_in = np.sign(scoop[-1][2] - scoop[0][2]) or 1.0
+        phases = dict(self.phases)
+        # The cut as joint angles from the end of the penetration on, and how far along it each point lies by the arm.
+        self._cut = np.array([phases["penetrate"][-1], *phases["scoop"]])
+        self._arm_in = np.sign(self._cut[-1, 2] - self._cut[0, 2]) or 1.0
+        self._curl = np.sign(self._cut[-1, 3] - self._cut[0, 3]) or 1.0
+        along = np.maximum.accumulate((self._cut[:, 2] - self._cut[0, 2]) / (self._cut[-1, 2] - self._cut[0, 2]))
+        self._along = along + np.arange(len(along)) * 1e-6  # strictly rising, for np.interp
         self.dumps, self.number = dump is not None, next(_numbers)
         self._high, self._low = np.full(4, PACE), np.full(4, -PACE)
         (self._high if self._raise > 0 else self._low)[1] = self._raise
-        (self._high if arm_in > 0 else self._low)[2] = arm_in
+        (self._high if self._arm_in > 0 else self._low)[2] = self._arm_in
         self.reset()
 
     def _clear_of_stops(self, pose, margin=JOINT_MARGIN):
@@ -269,9 +448,12 @@ class AutoDig:
         self.phase = self.index = self.ticks = 0
         self._moving = np.ones(4, dtype=bool)
         self.timeouts, self.phase_ticks, self.stalls = [], {}, 0
-        self.lift_offset, self.reliefs = 0.0, 0
+        self.lift_offset, self.reliefs, self.load = 0.0, 0, None
         self._valves = np.zeros(4)
         self._best, self._since = np.inf, 0
+        self._strokes = [Stroke(rise, fall) for rise, fall in zip(STROKE_RISE, STROKE_FALL)]
+        self._stroke_phase, self._last, self._speed = None, None, np.zeros(4)
+        self._relief, self._corner_at, self._aims = False, -1, None
 
     @property
     def done(self):
@@ -280,28 +462,67 @@ class AutoDig:
     def command(self, position, ticks=1):
         """Valve demands slew/lift/tilt/tool in [-1, 1] for the current joint angles, ``ticks`` 10 ms steps since
         the last call."""
-        if self.done:
-            return np.zeros(4)
+        if self.done:  # the valves close as they would; the next plan takes them over (DigExpert)
+            for stroke in self._strokes:
+                stroke.finish()
+                stroke.step(0.01 * ticks)
+            self._valves = np.array([stroke.value for stroke in self._strokes])
+            return self._valves.copy()
         name, targets = self.phases[self.phase]
         digging = name in ("penetrate", "scoop", "curl")
-        target = targets[self.index].copy()
+        if ticks and self._last is not None:  # joint speed [rad/s], lightly smoothed
+            self._speed = 0.5 * self._speed + 0.5 * (position - self._last) / (0.01 * ticks)
+        if ticks:
+            self._last = position.copy()
+        if name == "scoop":
+            # One sweep: the arm pulls in, and the boom and bucket aim at the cut a little ahead of where it has got to.
+            share = float(np.clip((position[2] - self._cut[0, 2]) / (self._cut[-1, 2] - self._cut[0, 2]), 0, 1))
+            ahead = min(share + SCOOP_LEAD, 1.0)
+            planned = np.array([np.interp(ahead, self._along, self._cut[:, joint]) for joint in range(4)])
+            last = True
+        else:
+            planned = targets[self.index]
+            last = self.index == len(targets) - 1
+        target = planned.copy()
         if digging:
             target[1] += self.lift_offset  # the rest of the cut follows a boom the sand made us raise
         error = target - position
-        last = self.index == len(targets) - 1
+        self.target = target
         self.ticks += ticks
         # A phase that the sand stalls is abandoned after its time budget, so a trial reports the struggle and ends.
         reached = np.abs(error).max() < 0.03
         # Progress while digging is the bucket and arm closing in; a relief raise of the boom is not progress.
         worst = np.abs(np.delete(error, 1) if digging else error).max()
+        if name == "scoop":
+            full = FULL_ML is not None and (self.load or 0.0) >= FULL_ML
+            reached, worst = share > 0.97 or full, 1.0 - share
+            if full and share <= 0.97 and self.phases[self.phase + 1][0] == "curl":
+                self.phases[self.phase + 1][1][0][2] = position[2]  # curl out where the arm is, not through the rest
+        else:
+            if self._stroke_phase != self.phase:
+                for stroke, value in zip(self._strokes, self._valves):  # from the scoop's valves, without a jump
+                    if abs(stroke.value - value) > 1e-9:
+                        stroke.adopt(value)
+                self._relief = False
+                self._plan_strokes(name, target, position)
+            moving = self._run_strokes(name, target, position, ticks)
+            reached = not moving or (last and self._early(name, target, position))
+        if name == "approach":  # down to just over the entry point, whatever the boom angle is by then
+            reached = reached or (self.teeth(position)[0][2] <= self.teeth(target)[0][2] + APPROACH_ABOVE
+                                  and np.abs(np.delete(error, 1)).max() < 0.05)
         # In the sand a point just past the pit floor cannot be reached; carry on, as an operator would,
         # once the arm has stopped closing in on it for 3 s despite the boom relief.
         self._best, self._since = (worst, 0) if worst < self._best - 0.005 else (self._best, self._since + ticks)
-        if name in ("penetrate", "scoop") and self._since > 300:
+        if name != "scoop" and self._valves[1] * self._raise < -DEAD_VALVE:
+            self._since = 0  # a lowering boom takes the arm's and bucket's flow: they are not stuck
+        if name in ("penetrate", "scoop", "curl", "ease") and self._since > 300:
             reached = True
             self.stalls += 1
         if reached or self.ticks > (600 + 150 * len(targets)) / PACE:
             self._best, self._since = np.inf, 0
+            if name != "scoop" and not reached:  # a timed-out move lets its valves go
+                for stroke in self._strokes:
+                    stroke.finish()
             if not last and reached:
                 self.index += 1
             else:
@@ -310,6 +531,25 @@ class AutoDig:
                 self.phase_ticks[name] = self.ticks
                 self.phase, self.index, self.ticks = self.phase + 1, 0, 0
             return self.command(position, 0)
+        if name != "scoop":
+            boom = self._strokes[1]
+            room = self._raise * self.lift_offset < RELIEF_MAX
+            if digging and self._since > RELIEF_AFTER and room and not self._relief:  # stuck: ease the boom up
+                self._relief, self.reliefs = True, self.reliefs + 1
+                boom.start(self._raise, max(RELIEF_VALVE, boom.level if boom.sign == self._raise else 0.0))
+                boom.free = True
+            if self._relief:  # the rest of the move follows the raised boom
+                self.lift_offset = self._raise * max(self._raise * (position[1] - planned[1]),
+                                                     self._raise * self.lift_offset)
+                if self._since <= RELIEF_AFTER or not room:  # moving again, or raised as far as it may
+                    self._relief = False
+                    if boom.free:
+                        boom.fall()
+            valves = np.array([stroke.value for stroke in self._strokes])
+            if name == "approach" and valves[1] * self._raise > 0:
+                valves[1] = 0.0  # never back up on the way down
+            self._valves = valves
+            return valves.copy()
         # A joint coasts up to a degree after its valve closes. Open the valve just past its dead zone
         # near the target, and once a joint has arrived leave it alone until it is clearly off again;
         # a stiff gain with a tight band made the loaded bucket bounce around every target.
@@ -317,17 +557,134 @@ class AutoDig:
         valves = np.where(self._moving,
                           np.sign(error) * np.clip(DEAD_VALVE + VALVE_GAIN * np.abs(error), 0, 1), 0.0)
         valves[0] = SLEW_GAIN * error[0]  # the slew has no dead zone
+        if name == "scoop":
+            follow = np.sign(error) * np.clip(DEAD_VALVE + SCOOP_GAIN * np.abs(error), 0, 1)
+            valves[1] = follow[1] if follow[1] * self._raise > 0 else 0.0
+            teeth_z = self.teeth(position)[0][2]
+            room = teeth_z - self.bottom - FLOOR_EASE + FLOOR_SPAN
+            pull = np.clip(room / FLOOR_SPAN, FLOOR_LEAST, 1)
+            here = np.array([np.interp(share, self._along, self._cut[:, joint]) for joint in range(4)])
+            dive = self.teeth(here)[0][2] - teeth_z  # how far the teeth are under the planned cut
+            pull = min(pull, np.clip(1 - (dive - DIVE_FREE) / DIVE_SPAN, DIVE_LEAST, 1))
+            valves[2] = self._arm_in * ARM_PULL * pull
+        if name == "scoop":
+            # The bucket curls as fast as the cut asks for at the arm's present pull, plus a correction: following the
+            # curve alone, it shut each time it caught up with the point ahead and opened again 3-4 times a scoop.
+            span = self._cut[-1, 2] - self._cut[0, 2]
+            pace = max(self._speed[2] / span, 0.0)  # share of the cut per second
+            near = [np.interp(min(max(share + step, 0), 1), self._along, self._cut[:, 3]) for step in (-0.03, 0.03)]
+            rate = max(self._curl * (near[1] - near[0]) / 0.06, 0.0) * pace  # rad/s
+            sign = 0 if self._curl > 0 else 1
+            feed = float(np.interp(math.degrees(rate), SPEEDS[3][sign], OPENINGS)) if rate > 1e-4 else 0.0
+            valves[3] = self._curl * float(np.clip(feed + SCOOP_GAIN * self._curl * error[3], 0, 1))
         valves = np.clip(valves, self._low, self._high)
         if digging and self._since > RELIEF_AFTER and self._raise * self.lift_offset < RELIEF_MAX:
             if self._since - ticks <= RELIEF_AFTER:
                 self.reliefs += 1
-            self.lift_offset = self._raise * max(self._raise * (position[1] - targets[self.index][1]),
+            self.lift_offset = self._raise * max(self._raise * (position[1] - planned[1]),
                                                  self._raise * self.lift_offset)
             opening = min(DEAD_VALVE + RELIEF_RAMP * (self._since - RELIEF_AFTER), RELIEF_VALVE)
             valves[1] = self._raise * opening
         elif digging and self._since <= RELIEF_AFTER and self.lift_offset:
             self.lift_offset = self._raise * max(abs(self.lift_offset) - RELIEF_RETURN * ticks, 0.0)
         return self._smooth(valves, ticks)
+
+    def _travel(self, joint, stroke, digging):
+        """How far [rad] the joint still goes if its valve starts closing now: the valve's delay at the present
+        opening, the rest of the fall, and in the sand scaled by how fast the joint is really moving."""
+        if not stroke.active:
+            return 0.0
+        speeds = joint_speed(joint, stroke.sign, stroke.to_shut())
+        travel = float(LAG[joint] * joint_speed(joint, stroke.sign, stroke.value) + speeds.sum() * 0.01)
+        table = float(joint_speed(joint, stroke.sign, stroke.value))
+        if table > 1e-3 and (digging or stroke.held > 0.1):  # sand or another valve's flow may hold it back
+            travel *= float(np.clip(abs(self._speed[joint]) / table, 0.2, 1.5))
+        return travel
+
+    def _plan_strokes(self, name, target, position):
+        """Start a move: per joint a stroke towards the target where it would not end there anyway."""
+        self._stroke_phase, self._corner_at = self.phase, -1
+        digging = name in ("penetrate", "scoop", "curl", "ease")
+        tolerance = self._tolerance(name)
+        aims, self._aims = self._aims, target.copy()
+        for joint, stroke in enumerate(self._strokes):
+            if aims is None or abs(target[joint] - aims[joint]) > tolerance[joint]:
+                stroke.fixes = 0  # a new aim for this joint; the same one keeps its fixes used
+            end = position[joint] + stroke.sign * self._travel(joint, stroke, digging)
+            off = target[joint] - end
+            sign = float(np.sign(off))
+            if abs(off) <= tolerance[joint] or (name == "approach" and joint == 1 and sign * self._raise > 0):
+                stroke.finish()  # arrives anyway, or would back up on the way down
+                continue
+            stroke.start(sign, STROKE_LEVEL[joint][0 if sign > 0 else 1])
+
+    def _early(self, name, target, position):
+        """Whether the next move may start now: every stroke of this one is closing or would start to within
+        EARLY_S, and the corner cut from here to the next target clears the scene (checked every 0.1 s)."""
+        if name in SETTLE_FIRST or self.phase + 1 >= len(self.phases) or self.phases[self.phase + 1][0] in (
+                "scoop", *LATE_START):
+            return False
+        digging = name in ("penetrate", "curl", "ease")
+        following, goals = self.phases[self.phase + 1]
+        tolerance = self._tolerance(following)
+        coming = [float(np.sign(goals[0][joint] - position[joint])) if abs(goals[0][joint] - position[joint])
+                  > tolerance[joint] else 0.0 for joint in range(4)]
+        for joint, stroke in enumerate(self._strokes):
+            if stroke.state in ("rise", "hold") and not stroke.free:
+                ahead = stroke.sign * (target[joint] - position[joint]) - self._travel(joint, stroke, digging)
+                if ahead > abs(self._speed[joint]) * EARLY_S or self._starves(coming, joint, stroke.sign):
+                    return False
+        if self.corner_clear is None:
+            return True
+        if self.ticks - self._corner_at < 10 and self._corner_at >= 0:
+            return False
+        self._corner_at = self.ticks
+        return bool(self.corner_clear(position.copy(), goals[0], following))
+
+    def _starves(self, signs, joint, sign):
+        """Whether valves opened in directions ``signs`` take the flow of ``joint`` moving in direction ``sign``:
+        a lowering boom that of the arm and bucket, the arm pulling in or the bucket curling that of a raising boom."""
+        if joint in (2, 3):
+            return signs[1] * self._raise < 0
+        if joint == 1 and sign == self._raise:
+            return signs[2] == self._arm_in or signs[3] == self._curl
+        return False
+
+    def _tolerance(self, name):
+        tolerance = np.full(4, STROKE_TOLERANCE)
+        if name in PRECISE_SLEW:
+            tolerance[0] = math.radians(1)
+        if name in CARRIED:
+            tolerance[3] = math.radians(6)
+        elif name == "raise":
+            tolerance[3] = math.radians(30)  # leaves the bucket as the pour left it; the swing back opens it
+        elif name in RETURNING:
+            tolerance[3] = math.radians(5)
+        return tolerance
+
+    def _run_strokes(self, name, target, position, ticks):
+        """Advance every joint's stroke; whether the move is still under way."""
+        remaining = target - position
+        tolerance = self._tolerance(name)
+        digging = name in ("penetrate", "scoop", "curl", "ease")
+        busy = False
+        for joint, stroke in enumerate(self._strokes):
+            if stroke.state in ("rise", "hold") and not stroke.free:
+                left = stroke.sign * remaining[joint]
+                shared = any(abs(other.value) > 0.3 for k, other in enumerate(self._strokes) if k not in (0, joint))
+                blocked = (not shared and stroke.held > 0.5
+                           and abs(self._speed[joint]) < 0.1 * joint_speed(joint, stroke.sign, stroke.value))
+                if left <= self._travel(joint, stroke, digging) or blocked:
+                    stroke.fall()
+            stroke.step(0.01 * ticks)
+            if stroke.state == "done" and abs(remaining[joint]) > tolerance[joint] and stroke.fixes < STROKE_FIXES \
+                    and not (name == "approach" and joint == 1 and remaining[joint] * self._raise > 0):
+                sign = float(np.sign(remaining[joint]))
+                stroke.start(sign, min(STROKE_LEVEL[joint][0 if sign > 0 else 1], FIX_LEVEL[joint]), fix=True)
+            if stroke.state in ("rise", "hold") or (name in SETTLE_FIRST and (
+                    stroke.state == "fall" or abs(remaining[joint]) > tolerance[joint] and stroke.fixes < STROKE_FIXES)):
+                busy = True
+        return busy
 
     def _smooth(self, valves, ticks):
         """Ramp each valve towards its demand; an arm valve opening from shut starts at its dead zone, below which
@@ -377,6 +734,7 @@ class FinishScoop(AutoDig):
         lift = curl.copy()
         lift[1] = boom_for(rim + 0.20, shut)
         self.phases, self.ik_error = [("ease", [eased]), ("curl", [curl]), ("lift", [lift])], 0.0
+        self._curl = 1.0 if shut >= stuck[3] else -1.0
         self.dumps, self.number = False, next(_numbers)
         self._high, self._low = np.full(4, PACE), np.full(4, -PACE)
         (self._high if self._raise > 0 else self._low)[1] = self._raise
@@ -526,9 +884,11 @@ class DigExpert:
 
     def vary(self, starts=0.0, empties=0.0):
         """For collection: the share of episodes that start in a drawn pose, half of them with the bucket curled and
-        empty, and the share of cycles whose load vanishes on the way to the container, so that the expert shows going
-        back for more without a failed scoop being recorded. Episodes are then kept by segment (see _mark)."""
-        self.starts, self.empties, self.collecting = float(starts), float(empties), True
+        empty. Episodes are then kept by segment (see _mark). Loads that vanished on the way (``empties``) showed the
+        empty-bucket check, which is off."""
+        if empties:
+            raise ValueError("vanishing loads belong to the empty-bucket check, which is off since 2026-12-21")
+        self.starts, self.collecting = float(starts), True
         self._draw_start()
 
     def _draw_start(self):
@@ -588,40 +948,25 @@ class DigExpert:
             self.segments[-1].update(keep=False, why="timeout")
         if self._of != (plan.number, stage):
             self._of = plan.number, stage
-            self._new_segment(stage, join=not self._jumped, keep=not getattr(plan, "unclear", False))
+            self._new_segment(stage, keep=not getattr(plan, "unclear", False))
             self.segments[-1]["plan"] = plan.number
-            self._jumped = False
-
-    _jumped = False  # the sand changed between two frames, as no policy will ever see it do
 
     def drive(self, position, ticks):
-        """The current plan's next command, planning when there is none and digging again after an empty scoop."""
+        """The current plan's next command, planning when there is none. A scoop that came up nearly empty is carried
+        like any other; only its dig is left out of the training data."""
         if self.plan is None:
-            self.plan, self.tries = self._plan(), 0
-            self.vanish = None
-            if self.empties and self.extra.random() < self.empties:
-                self.vanish = str(self.extra.choice(("swing", "carry"))), int(self.extra.integers(0, 200))
+            self.plan, self._weighed = self._plan(), False
+            if getattr(self, "_finished", None) is not None:  # take over the valves the last cycle left closing
+                self.plan._valves = self._finished._valves.copy()
+                self._finished = None
         plan = self.plan
-        name = plan.phases[plan.phase][0]
-        if name in ("swing", "carry") and plan.dumps:
-            if self._jumped or self.load_ml() < EMPTY_BELOW_ML:
-                if self.tries < REDIGS:
-                    if not self._jumped:
-                        self._spoil(plan, ("dig", "carry"), "came up empty")
-                    self.timeouts += plan.timeouts
-                    self.stalls, self.reliefs = self.stalls + plan.stalls, self.reliefs + plan.reliefs
-                    self.tries, self.redigs = self.tries + 1, self.redigs + 1
-                    self.plan = plan = self._plan()
-                elif self.segments and self.segments[-1]["keep"]:
-                    self._spoil(plan, ("dig", "carry"), "carried empty")
-            elif self.vanish and name == self.vanish[0] and plan.ticks >= self.vanish[1]:
-                soil = self.sand.soil
-                soil.active[bucket_grains(self.sand)] = 0  # as when grains settle into the bed, but nowhere
-                soil._upload_particles()
-                soil.version += 1
-                self.vanish, self._jumped, self.vanished = None, True, self.vanished + 1
-                return plan.command(position, ticks)  # this command still belongs to the image with the sand in it
+        if plan.phases[plan.phase][0] == "swing" and not self._weighed:
+            self._weighed = True
+            if self.load_ml() < EMPTY_BELOW_ML:
+                self._spoil(plan, ("dig",), "came up empty")
         timeouts = len(plan.timeouts)
+        if FULL_ML is not None and plan.phases[plan.phase][0] == "scoop":
+            plan.load = self.load_ml()
         command = plan.command(position, ticks)
         self._mark(timeouts)
         return command
@@ -665,6 +1010,8 @@ class DigExpert:
                 if plan.ik_error >= 0.01:
                     break
                 if self._collision_free(plan, height_at):
+                    plan.corner_clear = lambda a, b, name, height_at=height_at: self._path_clear(
+                        [("start", a), (name, b)], height_at, loaded=name in ("swing", "carry"))
                     return plan
                 fallback = fallback or plan
         if fallback is None:
@@ -677,25 +1024,30 @@ class DigExpert:
         """Whether every planned move, also slewed SIDE_MARGIN either way, clears the pit's rim and floor and the
         world's collision meshes (truck, container, ...), the same hard stops the machine meets, and keeps
         WALL_CLEARANCE from the pit walls and OBJECT_CLEARANCE from the world's colliders."""
+        return self._path_clear([("start", self.worker.motion.position.copy()),
+                                 *((name, q) for name, targets in plan.phases for q in targets)], height_at)
+
+    def _path_clear(self, poses, height_at=None, loaded=False):
+        """_collision_free for the straight joint paths between ``poses`` [(phase name, joint angles)]; ``loaded``: the
+        whole path carries a full bucket, LOADED_CLEARANCE above the sand."""
         contact = self.worker.motion.contact
         if contact is None:
             return True
-        poses = [("start", self.worker.motion.position.copy()),
-                 *((name, q) for name, targets in plan.phases for q in targets)]
         path, travel, leaving = [], [], []
         # In steps of about a tick's travel: limit pads a step by its length.
         for (_, a), (name, b) in zip(poses, poses[1:]):
             steps = max(1, math.ceil(np.abs(b - a).sum() / 0.02))
             path += [a + (b - a) * k / steps for k in range(steps)]
             # Travel over the sand must stay above it; the raise lifts out of wherever the arm stood.
-            travel += [name in ("swing back", "reach", "approach") and k > 0 for k in range(steps)]
+            travel += [(loaded or name in ("swing back", "reach", "approach")) and k > 0 for k in range(steps)]
             leaving += [name == "raise"] * steps  # rising from where the last cycle poured
         path.append(poses[-1][1])
         travel.append(False)
         leaving.append(False)
         if height_at is not None:
             for q, over in zip(path, travel):
-                if over and any(np.any(world[:, 2] < height_at(world[:, :2]) + SAND_CLEARANCE)
+                if over and any(np.any(world[:, 2] < height_at(world[:, :2]) + (LOADED_CLEARANCE if loaded else
+                                                                                 SAND_CLEARANCE))
                                 for world, _ in contact._points(q).values()):
                     return False
         for side in (0.0, -SIDE_MARGIN, SIDE_MARGIN):
@@ -716,9 +1068,9 @@ class DigExpert:
         position, steps = self.worker.motion.position, self.worker.motion.steps
         ticks, self.steps = (0 if self.steps is None else steps - self.steps), steps
         if self.waiting:  # the first frame of an episode only resets the scene; plan on the new sand
-            self.waiting = False
+            self.waiting, self._finished = False, None
             self.start_ml = None
-            self.segments, self._of, self._jumped = [], None, False
+            self.segments, self._of = [], None
             self._new_segment("start")
             return np.zeros(4), False
         if self.start_ml is None:
@@ -729,9 +1081,9 @@ class DigExpert:
         self.timeouts += self.plan.timeouts
         self.stalls += self.plan.stalls
         self.reliefs += self.plan.reliefs
-        self.plan, self.cycle = None, self.cycle + 1
+        self._finished, self.plan, self.cycle = self.plan, None, self.cycle + 1
         if self.cycle < self.cycles:
-            return np.zeros(4), False
+            return command, False
         poured = self.container_ml() - self.start_ml
         self.result = {"container_ml": round(poured, 1), "timeouts": self.timeouts, "stalls": self.stalls,
                        "boom_reliefs": self.reliefs, "unclear_plans": self.unclear_plans, "redigs": self.redigs,
