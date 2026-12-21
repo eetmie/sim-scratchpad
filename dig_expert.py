@@ -76,8 +76,10 @@ FLOOR_EASE, FLOOR_SPAN, FLOOR_LEAST = 0.0, 0.015, 0.35
 # ...and eased when the teeth dive under the planned cut: full pull down to DIVE_FREE [m] under it, the least share
 # DIVE_LEAST at DIVE_SPAN [m] further. At full pull the cut went 11 cm deep at the median (18 at the 90th percentile)
 # whatever depth was planned; the person's strokes reach 8.1 (10.1). Raising the boom harder (full stick) against the
-# dive did not hold the bucket up: the arm still had to ease as far.
-DIVE_FREE, DIVE_SPAN, DIVE_LEAST = 0.03, 0.02, 0.35
+# dive did not hold the bucket up: the arm still had to ease as far. Eased from 3 cm over 2 cm, the arm swung 1.7-2.0
+# times a second in the scoop (the person's long pulls 0.73); from 2 cm over 4 cm 0.74-0.79, at the same depth. A
+# low-pass on the share instead (0.3 s) let the bucket dive first: 10.6 cm median and 18 of 58 cuts on the floor.
+DIVE_FREE, DIVE_SPAN, DIVE_LEAST = 0.02, 0.04, 0.35
 # With the arm that quick the boom and bucket open this much per rad behind the curve, and only ever raise and curl:
 # at the usual gain the buried bucket's boom fell behind, the teeth dragged along the pit floor and the bucket
 # overfilled.
@@ -121,6 +123,12 @@ EARLY_S = 1.0
 # The swing waits for the lift's strokes to start closing: swung while the boom still raised it, a full bucket lost
 # half its load more on the way (219 ml a cycle against 147, probe seed 900000), even 6 cm clear of the sand.
 LATE_START = ("swing",)
+# The way down starts with the reach, as the person lowers the boom while the arm goes out: from the reach on, the
+# approach starts as soon as the straight path from here to the cut's entry clears the sand. Out of the sand a lowering
+# boom opens only GENTLE_LOWER while the arm or bucket still moves: at 0.36 the arm keeps 14.6 of its 23 deg/s and the
+# boom lowers 6.7 (at 0.5: 6.9 and 12). Arm first and then boom, the bucket arced up to 0.53 m on far digs ("arm goes
+# really high, almost looks like it snaps up", the person on it008's video); boom first dips it into the sand.
+EARLY_ANY, GENTLE_LOWER = ("reach",), 0.36
 # A move never starts early when its first strokes would take the flow of strokes still running: an approach lowering
 # the boom while the reach still pulled the arm out finished the reach in the sand, 3 cm under the planned cut.
 # The learned valve models out of the sand (loop/tools/valve_bench.py steps): joint speed [deg/s] at these openings,
@@ -380,11 +388,11 @@ class AutoDig:
             if self.teeth(np.array((q[0], boom, *q[2:])))[0][2] > self.teeth(q)[0][2]:  # never lower in a raise
                 q[1] = boom
             lead.append(("raise", [q.copy()]))
-            # Reach out with the boom still up, then come down in one go: the boom is quicker than the arm, and
-            # lowered first it dipped the half-extended bucket into the sand on the way. The arm and bucket go
-            # straight to their angles for the cut's entry, so the way down is the boom alone (lowering it takes their
-            # flow; they came after it in small strokes), and the bucket opens on the swing back, as the person's
-            # pour runs on into the swing back.
+            # Reach out with the boom up, and start down as soon as the straight path to the cut's entry clears the
+            # sand (EARLY_ANY), the boom lowering gently while the arm and bucket still move (GENTLE_LOWER), as the
+            # person does: boom first dipped the half-extended bucket into the sand, arm first arced it up to 0.53 m
+            # on far digs. The arm and bucket go straight to their angles for the cut's entry, and the bucket opens on
+            # the swing back, as the person's pour runs on into the swing back.
             out = self.phases[0][1][0].copy()
             out[1] = q[1]
             if abs(q[0] - self._slew0) > math.radians(3):
@@ -629,7 +637,7 @@ class AutoDig:
         tolerance = self._tolerance(following)
         coming = [float(np.sign(goals[0][joint] - position[joint])) if abs(goals[0][joint] - position[joint])
                   > tolerance[joint] else 0.0 for joint in range(4)]
-        for joint, stroke in enumerate(self._strokes):
+        for joint, stroke in enumerate(self._strokes if name not in EARLY_ANY else ()):
             if stroke.state in ("rise", "hold") and not stroke.free:
                 ahead = stroke.sign * (target[joint] - position[joint]) - self._travel(joint, stroke, digging)
                 if ahead > abs(self._speed[joint]) * EARLY_S or self._starves(coming, joint, stroke.sign):
@@ -668,6 +676,12 @@ class AutoDig:
         tolerance = self._tolerance(name)
         digging = name in ("penetrate", "scoop", "curl", "ease")
         busy = False
+        boom = self._strokes[1]
+        if not digging and boom.state in ("rise", "hold") and not boom.free and boom.sign * self._raise < 0:
+            moving = any(self._strokes[joint].state in ("rise", "hold") for joint in (2, 3))
+            wanted = GENTLE_LOWER if moving else STROKE_LEVEL[1][0 if boom.sign > 0 else 1]
+            if abs(boom.level - wanted) > 0.01:
+                boom.start(boom.sign, wanted)  # from where it is, to the new level
         for joint, stroke in enumerate(self._strokes):
             if stroke.state in ("rise", "hold") and not stroke.free:
                 left = stroke.sign * remaining[joint]
