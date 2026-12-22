@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import warp as wp
-from scipy.ndimage import median_filter
+from scipy.ndimage import median_filter, minimum_filter
 
 # Bucket body coordinates, traced from excavator_bucket.usd.
 PROFILE = np.array(
@@ -420,6 +420,8 @@ def finish(
 
 class Soil:
     """Own the resting bed, particle pool, bucket collider and volume transfers."""
+
+    drawn_grains = None  # (centres, radii) to draw instead of the active grains, with a ``load_surface`` beside them
 
     def __init__(self, config=None, device="cuda:0"):
         self.cfg = config or SoilConfig()
@@ -939,13 +941,13 @@ class Soil:
         if not cropped:
             height = height[window]
         points = np.dstack((self.cx[window], self.cy[window], height)).astype(np.float32)
-        # Where an object stands with no sand on it, its own mesh is what should be seen. A 1 cm grid cannot
-        # hide under thin or steep walls, so those vertices all collapse to one point beneath the object: their
-        # triangles vanish, and the ones joining them to sand in the object run down underneath that sand.
+        # Where an object stands with no sand on it, its own mesh is what should be seen. Those vertices stay in
+        # their column just under the lowest sand or floor beside them: the triangles that join them to the sand end
+        # inside the object. One shared point under the object stretched the grains on its rim into planks across it.
         bare = self.footprint[window] & (height - self.base[window] < 1e-4)
         if bare.any():
-            under = self.cx[self.footprint].mean(), self.cy[self.footprint].mean(), self.cfg.ground - 1e-3
-            points[bare] = under
+            lowest = minimum_filter(height, 3, mode="nearest") - 2e-3
+            points[bare, 2] = lowest[bare]
         if not normals:
             return points.reshape(-1, 3), None
         gy, gx = np.gradient(height, self.cfg.cell)

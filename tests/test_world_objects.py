@@ -67,3 +67,53 @@ def test_arm_stops_at_object_walls_slides_on_their_floor_and_they_do_not_raise_t
     assert not world.hits(probe, probe + (0.02, 0, 0), 0)  # moving away from it
     inside = probe - (half[0] + 0.05, 0, 0.06 - FLOOR - 0.003)  # just above the tub floor, clear of the walls
     assert not world.hits(inside, inside + (0.03, 0, -0.005), 0)  # pressed into the floor while dragged: it gives
+
+
+def scene_container():
+    from pathlib import Path
+
+    stage = Usd.Stage.Open(str(Path(__file__).parents[1] / "demo_env.usd"))
+    cell = 0.006
+    yy, xx = np.mgrid[:400, :400]
+    x, y = (xx + 0.5) * cell - 1.2, (yy + 0.5) * cell - 1.2
+    return stage, x, y, object_stamp(stage, x, y)
+
+
+def test_scene_container_collides_as_a_few_boxes_with_a_flat_floor():
+    stage, x, y, stamp = scene_container()
+    assert len(WorldColliders(stage).triangles) < 200  # its visible mesh has 18,872
+    inner = (np.abs(x + 0.048) < 0.09) & (y > 0.54) & (y < 0.76)
+    assert np.ptp(stamp[inner]) < 1e-6
+    # The boxes stand where the visible mesh does.
+    from world_contact import _triangles
+
+    mesh = stage.GetPrimAtPath("/World/container/Container_mesh")
+    matrix = np.asarray(UsdGeom.XformCache().GetLocalToWorldTransform(mesh))
+    corners = (_triangles(mesh) @ matrix[:3, :3] + matrix[3, :3]).reshape(-1, 3)
+    on = np.isfinite(stamp)
+    np.testing.assert_allclose((x[on].min(), y[on].min()), corners.min(axis=0)[:2], atol=0.006)
+    np.testing.assert_allclose((x[on].max(), y[on].max(), stamp[on].max()), corners.max(axis=0), atol=0.006)
+
+
+def test_grains_on_the_container_rim_are_not_drawn_as_planks_across_it():
+    from scene_sand import _BedTopology
+    from soil import Soil, SoilConfig
+
+    _, x, y, stamp = scene_container()
+    soil = Soil(SoilConfig(cell=0.006, floor=-0.08, ground=-0.08), device="cpu")
+    np.testing.assert_allclose(soil.cx, x, atol=1e-6)
+    soil.block[:] = False
+    soil.plain[:] = -0.08
+    soil.reset(top=-0.08, stamp=stamp)
+    heap = (np.hypot(x + 0.048, y - 0.55) < 0.05) & (soil.base < -0.03)
+    soil.height[heap] = -0.03
+    rim = (np.abs(x + 0.048) < 0.02) & (np.abs(soil.base - 0.0055) < 1e-4)
+    soil.height[rim] += 0.004
+    assert rim.any()
+    occupied = soil.height - soil.base > 1e-6
+    layout = _BedTopology(soil, occupied)
+    points, _ = soil.mesh_vertices(soil.height[layout.window], layout.window, cropped=True)
+    layout.update(points)
+    triangles = points[layout.used][layout.faces]
+    assert len(triangles) > 100
+    assert np.ptp(triangles[..., :2], axis=1).max() < 1.01 * soil.cfg.cell

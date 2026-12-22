@@ -44,5 +44,11 @@
       "heap_height": [0.08, 0.16],
       "heap_radius": [0.15, 0.25]
     }
+  },
+  "backends": {
+    "mpm-explicit": {
+      "soil": {"load_arm": 2.5},
+      "randomize": {"soil": {"load_arm": [1.5, 3.5]}}
+    }
   }
 }

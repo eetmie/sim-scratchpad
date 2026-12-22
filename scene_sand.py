@@ -34,6 +34,7 @@ _out *= -np.sign(_out @ (PROFILE.mean(axis=0) - PROFILE[0]))
 # Half-planes (a, b, c with a*y + b*z + c <= 0) of the bucket cavity plus a 3 cm heap above its mouth.
 _CAVITY = ConvexHull(np.vstack((PROFILE, PROFILE[[0, -1]] + 0.03 * _out))).equations
 CUT_SPEED = 0.02  # [m/s] below this the cutting resistance fades, so a parked bucket is not pushed
+FINE_GRAIN_COLOR = (0.84, 0.58, 0.32)  # shortcut: MPM's finer grains shade each other more, fitted by eye as well
 GRAIN_COLOR = (0.36, 0.24, 0.13)  # shortcut: brighter than the bed to offset shadows between spheres, fitted by eye to one render
 _yaw = math.radians(PIT_YAW_DEG)
 _rotation = np.array(((math.cos(_yaw), -math.sin(_yaw)), (math.sin(_yaw), math.cos(_yaw))))
@@ -67,7 +68,9 @@ def _uv_coordinates(points):
 
 def _projection_axes(local, corners):
     a, b, c = (local[column] for column in corners.T)
-    return np.abs(np.cross(b - a, c - a)).argmax(axis=1)
+    # From the side a face shows sand from the middle of the photo, lighter or darker than around it. On loose slopes
+    # that made flakes, so only faces over 60 degrees are drawn from there; from above they stretch at most twice.
+    return (np.abs(np.cross(b - a, c - a)) * (1.0, 1.0, math.sqrt(3))).argmax(axis=1)
 
 
 def surface_uv(points, faces, counts=None):
@@ -198,7 +201,7 @@ def build(stage, texture_asset_path):
 
 
 def create_soil(device=None, *, stage=None, backend="pbd"):
-    """Use the existing soil solver with the measured opening and its sloping rim; ``backend`` is pbd or mpm."""
+    """Use a soil solver with the measured opening and its sloping rim; ``backend`` is pbd, mpm or mpm-explicit."""
     import warp as wp
     import soil as solver
 
@@ -209,12 +212,14 @@ def create_soil(device=None, *, stage=None, backend="pbd"):
         wp.load_module(module=solver, device=device)
     floor = float(room_floor_height(PIT_CENTER))
     # config/sand.json matches the recorded compact scoop; 6 mm parcels avoid saturating the bounded pool on that cut.
-    material = {name: value for name, value in load_config()["soil"].items()
+    material = {name: value for name, value in load_config(backend=backend)["soil"].items()
                 if name in solver.SoilConfig.__dataclass_fields__}
-    if backend not in ("pbd", "mpm"):
-        raise ValueError(f"Unknown soil backend {backend!r}; expected pbd or mpm")
+    if backend not in ("pbd", "mpm", "mpm-explicit"):
+        raise ValueError(f"Unknown soil backend {backend!r}; expected pbd, mpm or mpm-explicit")
     if backend == "mpm":
         from soil_mpm import MpmSoil as soil_class
+    elif backend == "mpm-explicit":
+        from soil_explicit import ExplicitSoil as soil_class
     else:
         soil_class = solver.Soil
     soil = soil_class(solver.SoilConfig(cell=0.006, floor=floor, ground=floor, capacity=12000,
@@ -264,11 +269,14 @@ class _BedTopology:
         triangles = (indices // soil.n - y0) * (x1 - x0) + (indices % soil.n - x0)
         self.candidates = triangles[np.any(wet.ravel()[triangles], axis=1)]
         self.threshold = 2 * soil.cfg.cell
-        span = np.ptp(soil.base[self.window].ravel()[self.candidates], axis=1)
-        self.steps = np.flatnonzero(span > self.threshold)
+        support = soil.base[self.window].ravel()[self.candidates]
+        self.steps = np.flatnonzero(np.ptp(support, axis=1) > self.threshold)
+        self.tops = support[self.steps].max(axis=1)
 
     def update(self, points):
-        keep = np.ptp(points[self.candidates[self.steps], 2], axis=1) <= self.threshold
+        corners = points[self.candidates[self.steps], 2]
+        # Sand higher than the step slopes down onto it; without those triangles one looks into the heap.
+        keep = (np.ptp(corners, axis=1) <= self.threshold) | (corners.min(axis=1) >= self.tops - 1e-5)
         if self.faces is not None and np.array_equal(keep, self.keep_steps):
             return False
         self.keep_steps = keep
@@ -318,7 +326,8 @@ class SandController:
     def __init__(self, stage, device=None, *, gamepad=False, config=None, seed=None, backend="pbd"):
         """``config`` replaces config/sand.json; a ``seed`` draws new terrain and soil on every reset.
 
-        ``backend`` "mpm" simulates the whole pit as a Newton MPM continuum instead of PBD grains (CUDA only).
+        ``backend`` "mpm" simulates the whole pit as a Newton MPM continuum instead of PBD grains (CUDA only);
+        "mpm-explicit" does so with frictional grains that heap up as real sand does.
         """
         self.stage = stage
         self.gamepad = gamepad
@@ -331,7 +340,7 @@ class SandController:
         self.soil = create_soil(device, stage=stage, backend=backend)
         self.feedback = None
         self._carry = 0.0
-        self.config = load_config(config)
+        self.config = load_config(config, backend)
         self.parameters = dict(self.config["soil"])
         if config is not None:
             self.set_soil(**self.parameters)
@@ -351,6 +360,7 @@ class SandController:
         self._texture = None
         self._sand = None
         self._grains = None
+        self._load = None
         self._uv = None
         self._grain_widths = None
 
@@ -449,7 +459,7 @@ class SandController:
             rotation = Gf.Slerp(t, previous_quaternion, quaternion)
             pose = np.array((*position, *rotation.GetImaginary(), rotation.GetReal()), dtype=np.float32)
             self.soil.step(pose, delta_time / steps)
-        if self.backend == "mpm":
+        if self.backend != "pbd":
             self.soil.draw()  # once per frame: the particle copy and the bed fit cost more than a step
         cut = self._cutting_wrench(self.previous_transform, matrix, delta_time)
         after = np.asarray(matrix)
@@ -475,7 +485,7 @@ class SandController:
         0.5 * density * g * Kp * depth^2 * width, with Kp = tan^2(45 deg + repose / 2).
         """
         gain = self.parameters.get("cut_resistance", 0.0)
-        if not gain or self.backend == "mpm":  # the continuum already resists the cut; this term was fitted to it
+        if not gain or self.backend != "pbd":  # the continuum already resists the cut; this term was fitted to it
             return np.zeros((2, 3))
         before, after = np.asarray(before), np.asarray(after)
         edge = np.append(CUT_EDGE, 1.0)
@@ -559,6 +569,21 @@ class SandController:
         if projection_changed:
             self._uv.SetIndices(Vt.IntArray.FromNumpy(self._texture.indices.ravel()))
 
+    def _publish_load(self):
+        """The sand in the bucket as one textured surface (MPM only)."""
+        surface = self.soil.load_surface
+        self._load.GetVisibilityAttr().Set(UsdGeom.Tokens.invisible if surface is None else UsdGeom.Tokens.inherited)
+        if surface is None:
+            return
+        points, normals, faces, uv = surface
+        vertices = Vt.Vec3fArray.FromNumpy(points)
+        self._load.GetFaceVertexCountsAttr().Set(Vt.IntArray(len(faces), 3))
+        self._load.GetFaceVertexIndicesAttr().Set(Vt.IntArray.FromNumpy(faces.ravel()))
+        self._load.GetPointsAttr().Set(vertices)
+        self._load.GetNormalsAttr().Set(Vt.Vec3fArray.FromNumpy(normals))
+        self._load.GetExtentAttr().Set(UsdGeom.PointBased.ComputeExtent(vertices))
+        self._load_uv.Set(Vt.Vec2fArray.FromNumpy((uv / PIT_SIZE + 0.5).astype(np.float32)))
+
     def publish(self):
         soil = self.soil
         with Usd.EditContext(self.stage, self.layer):
@@ -571,22 +596,39 @@ class SandController:
                     "st", Sdf.ValueTypeNames.TexCoord2fArray, UsdGeom.Tokens.faceVarying
                 )
                 self._grains = UsdGeom.Points.Get(self.stage, f"{PIT_PATH}/MovingGrains")
+                self._load = None
+            if self._load is None and soil.drawn_grains is not None:
+                self._load = UsdGeom.Mesh.Define(self.stage, f"{PIT_PATH}/Load")
+                self._load.CreateSubdivisionSchemeAttr(UsdGeom.Tokens.none)
+                self._load.CreateDoubleSidedAttr(True)
+                self._load.SetNormalsInterpolation(UsdGeom.Tokens.vertex)
+                self._load_uv = UsdGeom.PrimvarsAPI(self._load).CreatePrimvar(
+                    "st", Sdf.ValueTypeNames.TexCoord2fArray, UsdGeom.Tokens.vertex
+                )
+                material = UsdShade.MaterialBindingAPI(self._sand).ComputeBoundMaterial()[0]
+                UsdShade.MaterialBindingAPI.Apply(self._load.GetPrim()).Bind(material)
+                grains = UsdShade.Shader.Get(self.stage, f"{PIT_PATH}/GrainMaterial/Surface")
+                grains.GetInput("diffuseColor").Set(FINE_GRAIN_COLOR)
             # Notify Hydra once, after points, normals, topology and UVs agree.
             with Sdf.ChangeBlock():
                 if self._published_version != soil.version:
                     self._publish_bed()
                     self._published_version = soil.version
-                ids = np.flatnonzero(soil.active)
-                positions, radii = soil.positions[ids], soil.radii[ids]
+                if soil.drawn_grains is not None:
+                    self._publish_load()
+                    positions, radii = soil.drawn_grains
+                else:
+                    ids = np.flatnonzero(soil.active)
+                    positions, radii = soil.positions[ids], soil.radii[ids]
                 self._grains.GetPointsAttr().Set(Vt.Vec3fArray.FromNumpy(positions))
                 widths = 2 * radii
                 if self._grain_widths is None or not np.array_equal(widths, self._grain_widths):
                     if self._grain_widths is None or bool(len(widths)) != bool(len(self._grain_widths)):
-                        visibility = UsdGeom.Tokens.inherited if len(ids) else UsdGeom.Tokens.invisible
+                        visibility = UsdGeom.Tokens.inherited if len(radii) else UsdGeom.Tokens.invisible
                         self._grains.GetVisibilityAttr().Set(visibility)
                     self._grains.GetWidthsAttr().Set(Vt.FloatArray.FromNumpy(widths))
                     self._grain_widths = widths
-                if len(ids):
+                if len(radii):
                     radius = radii[:, None]
                     bounds = np.stack(((positions - radius).min(axis=0), (positions + radius).max(axis=0)))
                     self._grains.GetExtentAttr().Set(Vt.Vec3fArray.FromNumpy(bounds))

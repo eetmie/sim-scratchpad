@@ -352,9 +352,10 @@ def parse_arguments(argv: list[str] | None = None):
     parser.add_argument(
         "--actuator-repo", type=Path, help="Isaac-hydraulic-actuator checkout (default: sibling checkout)."
     )
-    parser.add_argument("--soil-backend", choices=("pbd", "mpm"), default="pbd",
+    parser.add_argument("--soil-backend", choices=("pbd", "mpm", "mpm-explicit"), default="pbd",
                         help="pbd: textured grains near the bucket; "
-                             "mpm: the whole pit as a Newton MPM continuum (CUDA).")
+                             "mpm: the whole pit as a Newton MPM continuum (CUDA); "
+                             "mpm-explicit: the same with frictional sand that heaps up (CUDA).")
     parser.add_argument("--sand-config", type=Path,
                         help="Soil parameters, starting terrain shapes and random ranges that replace parts of config/sand.json.")
     parser.add_argument("--expert", type=int, metavar="CYCLES",

@@ -31,7 +31,7 @@ def main(run, path, skin=True, size=(960, 720)):
 
     frames = np.load(run / "frames.npy", mmap_mode="r")
     meta = np.load(run / "frames_meta.npz")
-    app = create_app(True)
+    app = create_app(True, synchronized_cameras=True)
     try:
         import cv2
         import omni.replicator.core as rep

@@ -34,9 +34,16 @@ TERRAIN_SETTINGS = ("level", "tilt", "roughness", "roughness_scale", "seed", "sh
 SHAPE_SETTINGS = ("type", "x", "y", "height", "radius", "elongation", "heading_deg", "flat")
 
 
-def load_config(path=None):
-    """Read ``soil``, ``terrain`` and ``randomize``; a custom file only needs the parts it changes."""
+def load_config(path=None, backend="pbd"):
+    """Read ``soil``, ``terrain`` and ``randomize``; a custom file only needs the parts it changes.
+
+    ``backends`` in the default file holds what a soil solver needs different, such as its load on the arm.
+    """
     config = json.loads(DEFAULT_CONFIG.read_text(encoding="utf-8"))
+    own = config.pop("backends", {}).get(backend, {})
+    config["soil"].update(own.get("soil", {}))
+    for group, values in own.get("randomize", {}).items():
+        config["randomize"][group].update(values)
     if path is not None:
         custom = json.loads(Path(path).read_text(encoding="utf-8"))
         unknown = sorted(set(custom) - {"soil", "terrain", "randomize"})

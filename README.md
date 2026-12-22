@@ -128,10 +128,34 @@ machine. The sand never slows a joint below half its free
 speed (`min_soil_speed`), so the machine cannot get stuck. Override them with `--soil-stall-nm`, or turn the load off
 with `--no-soil-load`.
 
-`--soil-backend mpm` is experimental: the whole pit as a Newton implicit MPM continuum (15 mm voxels, about 59,000
-particles, CUDA only) behind the same surface and load gate. It takes most of an RTX 5070 laptop GPU while digging, and
-its forces are several times the PBD loads (about 38 against 6 N·m peak boom torque), so the arm runs at the
-half-speed floor through most of the cut.
+`--soil-backend mpm` is experimental: the whole pit as a Newton implicit MPM continuum (15 mm voxels, about 60,000
+particles, CUDA only) behind the same textured surface and load gate. PBD stays the default.
+
+- **Speed:** on an RTX 5080, one 30 Hz dig frame takes 21 ms (median; 26 ms at the 95th percentile) against 8 ms for
+  PBD, and on average 37 against 29 ms with Isaac Sim rendering at 800x600. Only the sand near the bucket or on the
+  move is simulated; the rest is frozen in place.
+- **Load:** a full bucket carries 550 to 700 ml where 500 ml fits level with the rim, and its top is flatter than a
+  real heap. Extra passes (`HELD_PASSES`) keep it from packing into the steel.
+- **Forces:** its forces are several times the PBD loads (about 38 against 6 N·m peak boom torque), so the arm runs at
+  the half-speed floor through most of the cut. They also grow with `ITERATIONS` in `soil_mpm.py` (22 N on the bucket
+  at 50, 34 N at 100, 53 N at 200), so they have not converged and need scaling against a measurement.
+
+`--soil-backend mpm-explicit` (`soil_explicit.py`) is also experimental: explicit MPM with Mohr-Coulomb friction, 12 mm
+cells and about 93,000 particles. Slopes settle within 6 degrees of `repose`, not counting its slight cohesion (37 Pa,
+fitted to the load's shape), which holds a slope of 25 degrees at about 30. Replaying two recorded digs of the real pit,
+it takes 11 ms per frame of sand (`mpm` 18, RTX 5080). The bucket holds 583 and 649 ml (real 603 and 663, `mpm` 535 and
+586), and a pour lasts as long as the real one. The hole's shape is about 6 mm RMS off, and its steepest walls are too
+steep: 38 to 42 degrees at the 90th percentile, real 30. Its forces have been checked against a carried load's weight and against 33
+dig strokes of the real machine: with the real valve commands the arm gets as far through the sand as the real one
+(1.00 of its travel, 1.4 degrees median error) at `load_arm` 2.5, which `config/sand.json` sets for this backend alone.
+Stiffer sand is no way around that gain: at `load_arm` 1 and 300 Pa of cohesion the arm is nearly right too (1.12, 1.3
+degrees), but the hole's walls then stand at 57 to 61 degrees and the bucket holds 793 and 855 ml.
+
+`tools/sand_lab.py` compares sand versions on the same bucket path: `sim NAME=mpm` times one and saves it at four
+moments, `shots pbd NAME` renders them side by side (MPM sand with the current `mpm_skin.py`), and `film mpm` records a
+live run and times it with rendering. `film mpm --drive 4 3 60 --views arm --beside` instead starts from the real sand
+heap in the depth maps, replays the operator's driving (take 4, from 3 s, for 60 s) through the robot's own camera and
+puts the real footage next to it.
 
 Two ceiling lights in `demo_env.usd` light and shadow the sand: the wide `kattovalo_simple` and the small
 `kattovalo_key`. `SAND_DIFFUSE_GAIN` in `sand_texture.py` matches level sand to the scan; refit it if you change a light.
@@ -165,7 +189,8 @@ and reports depth, sand carried, time and any phase the sand stalled; `--trials`
 
 The hidden scope `/Environment/collisions` holds the truck, robot platform, slide and floor shapes (show it to edit
 them against the scan). The arm and bucket stop at them, and spilled sand settles on them. The container at
-`/World/container` collides the same way and holds the sand poured into it.
+`/World/container` collides through six hidden boxes, `/World/container/collision`, and holds the sand poured into it;
+if its visible mesh changes, fit the boxes to it again.
 
 The saved scene's `/World/excavator_bucket/lower_carriage/FixedJoint` keeps the base fixed. Disable it for a floating
 base: the tracks can then tip when the bucket presses on the pit, and FastDEM maps in a gravity-level frame.

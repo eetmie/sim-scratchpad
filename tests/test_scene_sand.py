@@ -191,6 +191,35 @@ def test_steep_faces_keep_grain_scale_instead_of_stretching(axis, slope):
     assert np.linalg.svd(old_mapping, compute_uv=False).min() < 0.34
 
 
+@pytest.mark.parametrize("axis", (0, 1))
+def test_loose_slopes_stay_on_the_photo_as_seen_from_above(axis):
+    from scene_sand import _rotation
+
+    xy = np.array(((0., 0.), (0.001, 0.), (0., 0.001)))
+    world = xy @ _rotation.T + PIT_CENTER
+    points = np.column_stack((world, rim_height(world) + 1.5 * xy[:, axis]))  # 56 degrees
+    uv, indices = surface_uv(points, np.array((0, 1, 2)))
+    np.testing.assert_allclose(uv[indices], texture_uv(world), atol=1e-5)
+
+
+@pytest.mark.parametrize("sand, closed", ((0.075, True), (0.05, False)))
+def test_a_heap_over_the_rim_is_closed_but_no_sheet_hangs_from_a_dry_one(sand, closed):
+    from scene_sand import _BedTopology
+
+    n, cell = 12, 0.006
+    y, x = np.mgrid[:n, :n]
+    a = (y * n + x)[:-1, :-1]
+    quads = np.stack((a, a + 1, a + n + 1, a, a + n + 1, a + n), axis=-1)
+    base = np.where(x < n // 2, 0.0, 0.07)
+    height = np.where(x < n // 2, sand + 0.02 * (sand > 0.07), np.maximum(base, sand))
+    soil = SimpleNamespace(n=n, base=base, indices=quads.reshape(-1, 3), cfg=SimpleNamespace(cell=cell))
+    layout = _BedTopology(soil, height - base > 1e-6)
+    points = np.dstack((x * cell, y * cell, height))[layout.window].reshape(-1, 3)
+    layout.update(points)
+    corners = points[layout.used][layout.faces][..., 0] / cell
+    assert ((corners.min(axis=1) < n // 2 - 0.5) & (corners.max(axis=1) > n // 2 - 0.5)).any() == closed
+
+
 def test_texture_mapping_handles_empty_and_degenerate_faces():
     uv, indices = surface_uv(np.empty((0, 3)), np.empty(0, np.int32))
     assert uv.shape == (0, 2) and indices.size == 0
@@ -713,6 +742,20 @@ def test_seeded_resets_redraw_terrain_and_soil_reproducibly():
         assert spec_a == spec_b
         np.testing.assert_array_equal(height_a, height_b)
     assert first[0][0] != other[0][0]
+
+
+def test_each_soil_backend_gets_its_own_load_on_the_arm(tmp_path):
+    from sand_random import load_config
+
+    pbd, explicit = load_config(), load_config(backend="mpm-explicit")
+    assert "backends" not in explicit and explicit["soil"]["load_arm"] < pbd["soil"]["load_arm"]
+    assert explicit["soil"]["repose"] == pbd["soil"]["repose"]
+    for config in (pbd, explicit):
+        low, high = config["randomize"]["soil"]["load_arm"]
+        assert low < config["soil"]["load_arm"] < high
+    path = tmp_path / "sand.json"
+    path.write_text('{"soil": {"load_arm": 3.0}}')
+    assert load_config(path, "mpm-explicit")["soil"]["load_arm"] == 3.0
 
 
 def test_sand_settings_reject_misspelled_names(tmp_path):

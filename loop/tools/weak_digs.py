@@ -31,14 +31,14 @@ def load_ml(sand):
 
 
 class Session:
-    def __init__(self, stage, seed, cycles=2, config=None):
+    def __init__(self, stage, seed, cycles=2, config=None, backend="pbd"):
         from dig_expert import DigExpert
         from hydraulic_motion import DT, SteppedWorker
         from launch_3dgs import create_motion, parse_arguments
         from scene_sand import BUCKET_PATH, SandController
 
         self.DT, self.bucket = DT, BUCKET_PATH
-        self.sand = SandController(stage, gamepad=True, seed=seed, config=config)
+        self.sand = SandController(stage, gamepad=True, seed=seed, config=config, backend=backend)
         self.rig, threaded, _ = create_motion(
             parse_arguments(["--mode", "gamepad", "--headless", "--frames", "1"]), stage, lambda: (None, False), None,
             self.sand)

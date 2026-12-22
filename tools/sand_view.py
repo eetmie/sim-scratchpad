@@ -75,7 +75,7 @@ def main():
         stage.GetRootLayer().Save()
         print("Saved the sand materials and --set values to demo_env.usd")
         return
-    app = create_app(True)
+    app = create_app(True, synchronized_cameras=True)
     try:
         import omni.usd
         from omni.kit.viewport.utility import get_active_viewport
