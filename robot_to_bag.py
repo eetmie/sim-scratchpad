@@ -4,9 +4,10 @@
         [--maps DIR]   (height maps of takes without their own heightmaps.npz: heightmaps/ of a replayed map dataset)
 
 Everything in a take gets a topic (ros2/LATEST.md lists them) or stays as it was in /excavator/native_sample, one JSON
-row per control sample. Joint angles become URDF radians and valve demands get the signs of /excavator/command, as the
-robot's bridge publishes them. Infrared video from pack_ir.py is copied without decoding it; plain .y8 images are
-encoded. Stamps are the recorder's host monotonic clock, not the time of day.
+row per control sample. Joint angles become URDF radians, valve demands get the signs of /excavator/command and depth
+becomes millimetres, as the robot's bridge publishes them; the camera's own 0.1 mm is below its noise. Infrared video
+from pack_ir.py is copied without decoding it; plain .y8 images are encoded. Stamps are the recorder's host monotonic
+clock, not the time of day.
 """
 
 import argparse
@@ -20,7 +21,7 @@ import numpy as np
 import bag_log
 import raw_log
 from ros2 import bag_io
-from ros2.map_contract import FRONT_FRAME, SURROUND_FRAME, height_metres, turned_intrinsics
+from ros2.map_contract import FRONT_FRAME, SURROUND_FRAME, depth_millimetres, height_metres, turned_intrinsics
 from ros2.sensors import (
     APPLIED_COMMAND_TOPIC,
     COMMAND_JOINTS,
@@ -127,9 +128,9 @@ def convert(take, number, out, maps=None, depth_hz=None):
             if now >= due:
                 due = max(due + every, now + every / 2)
                 for camera, z16 in pixels.items():
-                    name = CAMERAS[camera]
-                    bag.write(camera_topic(name, "depth/z16"), "sensor_msgs/msg/Image", bag_io.image_message(
-                        z16, "16UC1", row[f"{camera}_depth"]["host_monotonic_ns"], camera_frame(name)), now)
+                    name, mm = CAMERAS[camera], depth_millimetres(z16, calibration[camera])
+                    bag.write(camera_topic(name, "depth/image_raw"), "sensor_msgs/msg/Image", bag_io.image_message(
+                        mm, "16UC1", row[f"{camera}_depth"]["host_monotonic_ns"], camera_frame(name)), now)
         if status["host_monotonic_ns"] > measured:
             measured = status["host_monotonic_ns"]
             angles = np.array(status["angles_rad"]) + URDF_OFFSET

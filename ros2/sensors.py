@@ -52,8 +52,8 @@ def ir_frame(name):
 
 
 def camera_topic(name, leaf):
-    """leaf: image_raw (mono8), camera_info, depth/image_raw (16UC1 mm), depth/camera_info; in bags also video
-    (CompressedVideo) and depth/z16 (16UC1 in the camera's own unit, depth_scale_m, which is finer than a mm)."""
+    """leaf: image_raw (mono8), camera_info, depth/image_raw (16UC1 mm), depth/camera_info; in bags video
+    (CompressedVideo) instead of image_raw."""
     return f"/excavator/cameras/{name}/{leaf}"
 
 

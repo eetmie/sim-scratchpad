@@ -225,7 +225,6 @@ Episode bags (`--bags`, `robot_to_bag.py`) hold these topics too, and some of th
 | Topic in episode bags | Message / meaning |
 | --- | --- |
 | `/excavator/cameras/<name>/video` | `foxglove_msgs/CompressedVideo`, AV1, one infrared image per message |
-| `/excavator/cameras/<name>/depth/z16` | `Image`, `16UC1` in the camera's own unit, 0.1 mm |
 | `/excavator/maps/input` | JSON: the machine pose of a depth pair, from which the converter rebuilds the maps |
 | `/excavator/recording` | JSON: how the recording was made: settings, calibration, clock |
 | `/excavator/driver` | JSON: who drives from here on, and the part of the dig cycle |

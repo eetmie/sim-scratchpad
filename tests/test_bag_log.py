@@ -92,14 +92,16 @@ def test_a_recording_cut_short_is_readable_up_to_there(tmp_path, capsys):
         record(tmp_path)
 
 
-def test_video_images_stay_in_step_and_at_full_range_and_depth_lossless(tmp_path):
+def test_video_images_stay_in_step_and_at_full_range_and_depth_within_half_a_millimetre(tmp_path):
     rng = np.random.default_rng(0)
     scene = gaussian_filter(rng.normal(size=(168, 700)), 4)  # texture that moves past the camera
     scene = np.clip(127 + 80 * scene / scene.std(), 0, 255).astype(np.uint8)
     sent = {"cabin": [scene[:, 3 * i:3 * i + 224] for i in range(70)],  # past the second key frame
             "arm": [scene[::-1, 5 * i:5 * i + 224] for i in range(70)]}
     z16 = rng.integers(0, 9000, (120, 160), dtype=np.uint16)
-    log = BagLog(tmp_path, PROFILE, clock_mode="fixed")
+    sensor = {"depth_scale_m": 9.99999975e-05, "rotation_deg": 0, "depth_intrinsics": {
+        "width": 160, "height": 120, "fx": 90, "fy": 90, "ppx": 80, "ppy": 60, "coeffs": [0] * 5}}
+    log = BagLog(tmp_path, {**PROFILE, "sensors": {"cabin": sensor, "arm": sensor}}, clock_mode="fixed")
     for i in range(70):
         expose(log, i, 0, {name: images[i] for name, images in sent.items()})
         if i % 6 == 0:
@@ -118,7 +120,8 @@ def test_video_images_stay_in_step_and_at_full_range_and_depth_lossless(tmp_path
     depth = [(meta, arrays) for kind, meta, arrays in records if kind == "depth"]
     for i, (meta, arrays) in zip(range(0, 70, 6), depth, strict=True):
         assert meta == {"stamp_ns": START + i * STEP, "episode": 0, "state": {"fk_valid": True}}
-        np.testing.assert_array_equal(arrays["z16/arm"], z16 + i)
+        assert arrays["z16/arm"].dtype == np.uint16
+        np.testing.assert_allclose(arrays["z16/arm"].astype(int), z16 + i, atol=5)  # the camera's unit is 0.1 mm
         assert arrays["state/fk_xyz_m"][2] == i / 3  # not rounded: the mapper's input
 
 
@@ -178,12 +181,14 @@ def test_a_real_take_gives_what_the_robots_exporter_pairs_with_each_image(tmp_pa
     images = np.arange(frames * 24 * 32).reshape(frames, 24, 32).astype(np.uint16)
     for number, camera in enumerate(("cam1", "cam2")):
         (take.parent / f"{camera}.depth.json").write_text(json.dumps(
-            {"rotation_deg": 180 * (camera == "cam1"), "depth_intrinsics": lens, "ir_intrinsics": lens}))
+            {"rotation_deg": 180 * (camera == "cam1"), "depth_scale_m": 1e-4,
+             "depth_intrinsics": lens, "ir_intrinsics": lens}))
         np.repeat(np.arange(frames, dtype=np.uint8) * 10 + 100 * number, 24 * 32).tofile(take / f"{camera}.y8")
         with open(take / f"{camera}.depth.zst", "wb") as file:
             file.writelines(zstandard.compress(image.tobytes()) for image in images + number)
     np.savez(take / "heightmaps.npz", publish_host_ns=[START, START + 150_000_000],
-             depth_host_ns=[START - 5, START + 5], front_mm=np.array([[[0]], [[120]]], np.int16), surround_mm=np.array([[[0]], [[60]]], np.int16))
+             depth_host_ns=[START - 5, START + 5], front_mm=np.array([[[0]], [[120]]], np.int16),
+             surround_mm=np.array([[[0]], [[60]]], np.int16))
     rng, pairs = np.random.default_rng(0), []
     with open(take / "samples.jsonl", "w") as file:
         for i in range(3 * frames + 2):  # 100 Hz; a new pair every third sample, up to 25 ms old when it is seen
@@ -210,8 +215,8 @@ def test_a_real_take_gives_what_the_robots_exporter_pairs_with_each_image(tmp_pa
         assert views["front_mm"][0, 0] == (240 if stamp >= START + 150_000_000 else 128)
     bag, = bag_log.bag_paths(tmp_path / "bags")
     messages = [(topic, message) for topic, _, _, message in bag_io.read_messages(bag)]
-    z16 = [bag_io.image_pixels(m) for topic, m in messages if topic == "/excavator/cameras/cabin/depth/z16"]
-    np.testing.assert_array_equal(z16, images + 1)
+    mm = [bag_io.image_pixels(m) for topic, m in messages if topic == "/excavator/cameras/cabin/depth/image_raw"]
+    np.testing.assert_allclose(mm, (images + 1) / 10, atol=0.51)
     info, = (m for topic, m in messages if topic == "/excavator/cameras/arm/depth/camera_info")
     assert (info.k[2], info.k[5]) == (21, 14)  # the lens of pixels turned by 180 degrees
     rows = [json.loads(m.data) for topic, m in messages if topic == "/excavator/native_sample"]

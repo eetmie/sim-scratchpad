@@ -1,7 +1,7 @@
 """Record scripted collection straight to ROS 2 bags, one per episode, and read such bags back.
 
 ``BagLog`` stands in for ``ros2.viewer_bridge.ViewerRosBridge`` in ``launch_3dgs.py --bags DIR``: no nodes and no
-network. With ``maps="offline"`` it stores the mapper's inputs (Z16 depth and poses) in place of its results, so
+network. With ``maps="offline"`` it stores the mapper's inputs (depth in mm and poses) in place of its results, so
 FastDEM runs at conversion. DIR/episode_000000 and so on are ordinary bags; ros2/LATEST.md lists their topics.
 
 ``read_records`` gives any such recording back as records: a bag or a directory of them from here, from
@@ -18,7 +18,14 @@ import numpy as np
 
 import raw_log
 from ros2 import bag_io
-from ros2.map_contract import FRONT_FRAME, SURROUND_FRAME, height_metres, height_millimetres, turned_intrinsics
+from ros2.map_contract import (
+    FRONT_FRAME,
+    SURROUND_FRAME,
+    depth_millimetres,
+    height_metres,
+    height_millimetres,
+    turned_intrinsics,
+)
 from ros2.sensors import (
     APPLIED_COMMAND_TOPIC,
     COMMAND_SIGN,
@@ -123,11 +130,11 @@ class EpisodeBags:
     def _depth(self, meta, arrays):
         now = meta["stamp_ns"]
         for name in CAMERAS:
-            if sensor := self.manifest["profile"]["sensors"].get(name):
-                intrinsics = turned_intrinsics(sensor["depth_intrinsics"], sensor["rotation_deg"])
-                self._camera_info(camera_topic(name, "depth/camera_info"), intrinsics, camera_frame(name))
-            self.bag.write(camera_topic(name, "depth/z16"), "sensor_msgs/msg/Image",
-                           bag_io.image_message(arrays[f"z16/{name}"], "16UC1", now, camera_frame(name)), now)
+            sensor, frame = self.manifest["profile"]["sensors"][name], camera_frame(name)
+            self._camera_info(camera_topic(name, "depth/camera_info"),
+                              turned_intrinsics(sensor["depth_intrinsics"], sensor["rotation_deg"]), frame)
+            self.bag.write(camera_topic(name, "depth/image_raw"), "sensor_msgs/msg/Image", bag_io.image_message(
+                depth_millimetres(arrays[f"z16/{name}"], sensor), "16UC1", now, frame), now)
 
         def group(prefix):
             return {key.split("/", 1)[1]: value.tolist() for key, value in arrays.items()
@@ -359,13 +366,15 @@ def _images(bag, topic, decode):
 
 
 def _depth(bag):
-    """(stamp, meta, arrays) of every depth pair that has the mapper's other inputs."""
-    images = {}
+    """(stamp, meta, arrays) of every depth pair that has the mapper's other inputs, in the camera's own unit again."""
+    sensors, images = read_manifest(bag).get("profile", {}).get("sensors", {}), {}
     for topic, _, _, message in bag_io.read_messages(
-            bag, {MAP_INPUT_TOPIC, *(camera_topic(name, "depth/z16") for name in CAMERAS)}):
+            bag, {MAP_INPUT_TOPIC, *(camera_topic(name, "depth/image_raw") for name in CAMERAS)}):
         if topic != MAP_INPUT_TOPIC:
             images[topic.split("/")[3]] = bag_io.image_pixels(message)
             continue
+        images = {name: np.rint(mm * (0.001 / sensors[name]["depth_scale_m"])).astype(np.uint16)
+                  for name, mm in images.items()}
         given = json.loads(message.data)
         lists = {key: np.array(value) for key, value in given["state"].items() if isinstance(value, list)}
         yield given["stamp_ns"], {"stamp_ns": given["stamp_ns"], "state": {

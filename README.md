@@ -90,9 +90,10 @@ these packages once, in Isaac Lab's environment:
 uv pip install rosbags==0.11.11 mcap==1.7.0 zstandard==0.25.0
 ```
 
-Infrared is stored as AV1 at the real robot's quality, depth lossless in 0.1 mm; the height maps are rebuilt from the
-depth when converting. Foxglove opens the bags as they are; `bag_to_rviz.py` makes a copy with plain images and maps for
-RViz. The clock runs at a fixed 30 Hz however slowly the sim renders, so datasets have a steady frame rate.
+Infrared is stored as AV1 at the real robot's quality and depth in whole millimetres; rounding it changes the height
+maps a third as much as the cameras' own noise does. The maps are rebuilt from the depth when converting. Foxglove opens
+the bags as they are; `bag_to_rviz.py` makes a copy with plain images and maps for RViz. The clock runs at a fixed 30 Hz
+however slowly the sim renders, so datasets have a steady frame rate.
 On an RTX 5080 and a six-core i5-8600K at 640x480, four rooms with the splat record at about 1.5x real time and
 twelve rooms with `--no-splat` at over 3x. With `--soil-backend mpm-explicit`, four rooms with the splat ran at 1.3x
 (PBD 1.4x the same day). With the splat a shared renderer adds faint, steady dark patches that grow

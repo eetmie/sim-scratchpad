@@ -1,5 +1,5 @@
-"""Copy an episode bag into one that RViz and other plain ROS 2 tools can show: images instead of video, depth in
-millimetres, and the height maps with their terrain points, rebuilt from the depth where the simulator left them out.
+"""Copy an episode bag into one that RViz and other plain ROS 2 tools can show: images instead of video, and
+the height maps with their terrain points, rebuilt from the depth where the simulator left them out.
 
     uv run --no-sync python bag_to_rviz.py logs/bags/NAME/env_0/episode_000000 --out logs/bags/view
 
@@ -20,7 +20,6 @@ from ros2 import bag_io
 from ros2.map_contract import (
     FRONT_FRAME,
     SURROUND_FRAME,
-    depth_millimetres,
     grid_points,
     height_image,
     height_metres,
@@ -32,14 +31,13 @@ from ros2.sensors import (
     MAP_INPUT_TOPIC,
     NATIVE_SAMPLE_TOPIC,
     RECORDING_TOPIC,
-    camera_frame,
     camera_topic,
     ir_frame,
 )
 
 CAMERAS = ("cabin", "arm")
 LEFT_OUT = {MAP_INPUT_TOPIC, NATIVE_SAMPLE_TOPIC, FRONT_TOPIC, SURROUND_TOPIC,
-            *(camera_topic(name, leaf) for name in CAMERAS for leaf in ("video", "image_raw", "depth/z16"))}
+            *(camera_topic(name, leaf) for name in CAMERAS for leaf in ("video", "image_raw"))}
 LATCHED = {RECORDING_TOPIC, DRIVER_TOPIC, EPISODE_TOPIC,
            *(camera_topic(name, leaf) for name in CAMERAS for leaf in ("camera_info", "depth/camera_info"))}
 
@@ -55,8 +53,7 @@ def cloud_message(points, stamp_ns, frame):
 
 def convert(bag, out, robot_repo=None, fastdem=None):
     manifest = read_manifest(bag)
-    profile, given = manifest.get("profile"), manifest.get("setup", {}).get("depth_calibration", {})
-    sensors = profile["sensors"] if profile else {"arm": given.get("cam1"), "cabin": given.get("cam2")}
+    profile = manifest.get("profile")
     mapper = OfflineMapper(manifest, robot_repo, fastdem) if manifest.get("maps") == "offline" else None
     writer, described = bag_io.BagWriter(out), profile is None
 
@@ -76,14 +73,9 @@ def convert(bag, out, robot_repo=None, fastdem=None):
             writer.write("/fastdem/mapping/cloud", "sensor_msgs/msg/PointCloud2",
                          cloud_message(points, stamp, SURROUND_FRAME), stamp)
 
-    depth = {camera_topic(name, "depth/z16"): name for name in CAMERAS}
     try:
         for topic, kind, stamp, message in bag_io.read_messages(bag):
-            if topic in depth:
-                name = depth[topic]
-                mm = depth_millimetres(bag_io.image_pixels(message), sensors[name])
-                image(camera_topic(name, "depth/image_raw"), mm, "16UC1", stamp, camera_frame(name))
-            elif topic not in LEFT_OUT:
+            if topic not in LEFT_OUT:
                 writer.write(topic, kind, message, stamp, latched=topic in LATCHED)
         for kind, meta, arrays in read_records(bag):
             stamp = meta.get("stamp_ns")
