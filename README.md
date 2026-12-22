@@ -75,34 +75,24 @@ stick for boom up and arm in. An episode is kept when every cycle had a clear pl
 out and sand reached the container.
 
 ```bash
-ros2/collect.sh logs/bags/sand-001 --episodes 20   # recorder + headless sim; --expert N cycles (default 10)
-```
-
-`ros2/record.py` records every topic `ros2/kaivuri_ir.json` names into one MCAP bag per session; bags stay in the
-ignored `logs/`. The sim runs on a fixed 30 Hz clock however slowly it renders, so the dataset has a steady frame rate. The bag records
-anything on `/excavator/command` as the action: stop teleop nodes first, or give the run its own `ROS_DOMAIN_ID`.
-
-One run keeps a single core busy and leaves the GPU mostly idle, so run several, each with its own domain and bag. An 8 GB
-GPU runs 3 at once (about 2 GB of VRAM and 7-11 GB of RAM each), for about 2.2x the throughput of one:
-
-```bash
-for i in 1 2 3; do ROS_DOMAIN_ID=$((50+i)) ros2/collect.sh logs/bags/night-$i --episodes 45 --expert 8 \
-  > logs/bags/night-$i.sim.log 2>&1 & sleep 20; done
-```
-
-### Faster, without ROS
-
-`collect_batched.py` records the same episodes without ROS, several rooms per Isaac Sim, and converts them afterwards:
-
-```bash
 D=logs/datasets/demo
-uv run --no-sync python collect_batched.py --envs 4 --raw-log $D/raw --depth-out $D/depth --ir-width 640 --expert 2 --episodes 5
-uv run --no-sync python tools/review_video.py $D/raw/env_* --out $D/review        # one MP4 per episode, to watch
-uv run --script raw_to_lerobot.py $D/raw/env_* --root $D/lerobot --repo-id local/demo  # LeRobot v3, kaivuri_ir.json features
-ros2/raw_to_bag.sh $D/raw/env_0 $D/bags/room_0                                    # MCAP; --plain-images for RViz
+uv run --no-sync python collect_batched.py --envs 4 --bags $D/bags --depth-out $D/depth --ir-width 640 --expert 2 --episodes 5
+uv run --no-sync python tools/review_video.py $D/bags/env_* --out $D/review            # one MP4 per episode, to watch
+uv run --script bag_to_lerobot.py $D/bags/env_* --root $D/lerobot --repo-id local/demo  # LeRobot v3
 ```
 
-Infrared is stored as AV1 with the real robot's settings, depth lossless; the height maps are rebuilt from the depth.
+`collect_batched.py` runs several rooms in one Isaac Sim. Each room writes one ROS 2 bag (MCAP) per episode straight to
+disk, with the robot's topics and units but without running ROS, so nothing is dropped and no node has to keep up. A
+killed run loses under a second. `launch_3dgs.py --bags DIR` does the same for a single room. The bags' messages need
+these packages once, in Isaac Lab's environment:
+
+```bash
+uv pip install rosbags==0.11.11 mcap==1.7.0 zstandard==0.25.0
+```
+
+Infrared is stored as AV1 at the real robot's quality, depth lossless in 0.1 mm; the height maps are rebuilt from the
+depth when converting. Foxglove opens the bags as they are; `bag_to_rviz.py` makes a copy with plain images and maps for
+RViz. The clock runs at a fixed 30 Hz however slowly the sim renders, so datasets have a steady frame rate.
 On an RTX 5080 and a six-core i5-8600K at 640x480, four rooms with the splat record at about 1.5x real time and
 twelve rooms with `--no-splat` at over 3x. With `--soil-backend mpm-explicit`, four rooms with the splat ran at 1.3x
 (PBD 1.4x the same day). With the splat a shared renderer adds faint, steady dark patches that grow
@@ -113,6 +103,21 @@ with the number of rooms: 8 % of the image is off by more than 4 grey levels at 
 ```bash
 systemd-inhibit --what=sleep:idle uv run --no-sync python tools/collect_night.py /data/datasets/night-01 --hours 10
 ```
+
+### Real recordings, and mixing them with simulated ones
+
+`robot_to_bag.py` turns the robot's native recordings into the same bags, and the same converter makes the dataset:
+
+```bash
+uv run --no-sync python robot_to_bag.py /data/datasets/human-driving-demo001 --out logs/bags/demo001
+uv run --script bag_to_lerobot.py $D/bags/env_* logs/bags/demo001 --root logs/datasets/mixed --repo-id local/mixed
+```
+
+Topics are in radians and in the signs of `/excavator/command` on both machines. Datasets follow the robot's own
+exporter (`robot_dataset.py`): `observation.state` in degrees as the controller has them, `action` in the controller's
+signs, and the images `cam1` (arm), `cam2` (cabin), `heightmap_front` and `heightmap_surround`. Datasets and policies
+from before 2026-12-23 used radians, `/excavator/command` signs and other image names; `training/policy_server.py` still
+runs those policies, but do not mix the datasets.
 
 To watch the expert without ROS, render an overview at 10x:
 

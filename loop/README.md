@@ -18,7 +18,7 @@ queue the next runs. The deterministic part (runs, metrics) is code; the diagnos
 - `iterate.sh` starts one fresh headless iteration (`claude -p`, `--permission-mode dontAsk`, a short list of
   allowed tools); unattended only when OBJECTIVE.md is approved, at most 16 a day.
 - Takeovers: `training/dig_test.py --takeover [loop/takeover.json]` (HG-DAgger with the scripted expert), then
-  `raw_to_lerobot.py --expert-segments` keeps only the expert's frames as training episodes.
+  `bag_to_lerobot.py --expert-segments` keeps only the expert's frames as training episodes.
 
 Start the queue: `training/run_queue.sh logs/loop/queue.txt` (background), then `python3 loop/enqueue.py iterate`.
 Stop: a line `STOP` in NOTES.md, or `END` as the queue's next line. Started again, the queue goes on after the last job

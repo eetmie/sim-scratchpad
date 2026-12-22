@@ -191,7 +191,8 @@ and `command_topic:=/demo/valves` to the teleop launch. The operator launch also
 * Observations: `/excavator/heightmap` + `/image`, `/fastdem/mapping/{height,image,age}`,
   `/excavator/maps/metadata`, and optionally `/excavator/cameras/{cabin,arm}/{image_raw,camera_info}`.
 * Robot/RViz: `/joint_states`, `/tf` (plus `/tf_static` when used), and `/fastdem/mapping/cloud`.
-* Headless gamepad control subscribes to `/excavator/command` and publishes `/joint_states`.
+* Headless gamepad control subscribes to `/excavator/command` and publishes `/joint_states` with
+  `/excavator/applied_command`: what the valves were told, in the same order and signs.
   The real robot also exposes `/excavator/joint_angles` (normalized slew, lift, tilt, scoop)
   and `/excavator/feedback_healthy` (`Bool`). These two feedback topics are pending in the viewer.
 
@@ -205,6 +206,7 @@ acquisition-time stamps too. Then `ROS_DOMAIN_ID` can select the source. Consume
 | `/clock` | `rosgraph_msgs/Clock`, one authoritative data timeline |
 | `/tf` | Actual USD body poses, optical frames and ground-relative map frames |
 | `/joint_states` | `sensor_msgs/JointState`, URDF angles from current USD poses |
+| `/excavator/applied_command` | `std_msgs/Float32MultiArray` [slew, lift, tilt, scoop] the valves were told |
 | `/excavator/heightmap` | `sensor_msgs/Image`, 64x64 `32FC1` metres, current front observation |
 | `/excavator/heightmap/image` | `Image`, `mono8` front preview |
 | `/fastdem/mapping/height` | `Image`, 160x160 `32FC1` metres, accumulated FastDEM surround |
@@ -216,6 +218,18 @@ acquisition-time stamps too. Then `ROS_DOMAIN_ID` can select the source. Consume
 | `/excavator/time/host_monotonic` | `TimeReference`: data stamp to host steady acquisition time |
 | `/excavator/time/source_capture` | Replay only: original selected exposure's host-monotonic time |
 | `/excavator/episode` | Transient-local `std_msgs/String` JSON start/end; one episode per replay loop |
+
+Episode bags (`--bags`, `robot_to_bag.py`) hold these topics too, and some of their own. They never hold
+`/excavator/command`: playing one cannot move a machine that listens.
+
+| Topic in episode bags | Message / meaning |
+| --- | --- |
+| `/excavator/cameras/<name>/video` | `foxglove_msgs/CompressedVideo`, AV1, one infrared image per message |
+| `/excavator/cameras/<name>/depth/z16` | `Image`, `16UC1` in the camera's own unit, 0.1 mm |
+| `/excavator/maps/input` | JSON: the machine pose of a depth pair, from which the converter rebuilds the maps |
+| `/excavator/recording` | JSON: how the recording was made: settings, calibration, clock |
+| `/excavator/driver` | JSON: who drives from here on, and the part of the dig cycle |
+| `/excavator/native_sample` | JSON, real recordings only: the recorder's rows as they were |
 
 Float heights use NaN for unknown cells. Rows decrease X, columns decrease Y. Geometry
 comes from the dataset and is published in metadata. Ground is zero height; previews use
@@ -317,8 +331,8 @@ tangential coefficients match that rotation. IR2 and depth have separate frames,
 preserving the arm stereo baseline. Add camera topics explicitly when recording them.
 
 `--ros-depth` publishes `/excavator/cameras/<name>/depth/{image_raw,camera_info}`.
-Depth is converted from recorder 0.1 mm Z16 into ROS `16UC1` millimetres and unrotated
-to match the physical `<name>_camera` optical frame. Zero is invalid. Ideal rendered
+Depth is converted from recorder 0.1 mm Z16 into ROS `16UC1` millimetres. The arm's pixels stay turned by 180°, as its
+infrared images and as on the robot, and so do its `arm_camera` frame and principal point. Zero is invalid. Ideal rendered
 depth has no empirical real-camera correction. RViz enables both IR displays and
 shows frames when the simulator publishes them.
 
