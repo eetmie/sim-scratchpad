@@ -12,18 +12,24 @@ you know comes from the files below. Work only inside this repository (the loop 
 4. Judge the previous iteration if its runs have finished (`logs/loop/results/<id>/*/report.md`, made by
    the task's report script; rerun it with `--against` the baseline run of the same suite for paired numbers). Apply the
    keep rule that iteration wrote down before it ran, nothing looser. Revert a rejected change with
-   `git revert --no-edit <commit>`. Write the verdict and the numbers into its ledger entry.
+   `git revert --no-edit <commit>` before you touch the ledger (git refuses with the ledger half written). Then write
+   the verdict and the numbers into its ledger entry and commit the ledger on its own.
    If its runs failed or are missing, note it; two failed iterations in a row: write "stopped: two failures" and end.
 5. Diagnose what limits the current best version: the reports, then the failures themselves. `loop/tools/` has
    `stall_poses.py` (pose, commands and bucket height at every stall) and `stall_sheet.py` (camera contact sheet
-   around a stall; look at the image). Prefer one clear failure mode over many small tweaks.
+   around a stall; look at the image). `expert_style.py`, `weak_digs.py stats` and `valve_bench.py` probe the expert
+   without the renderer; they need the Isaac Python named below, and the GPU: run `python3 loop/preflight.py` first and
+   leave them out if it is not ready. Prefer one clear failure mode over many small tweaks.
 6. Choose ONE change with a stated hypothesis. You may change only what `loop/task.json` lists under "editable"
    (folders: new helper scripts), never a locked function or file (`loop/locked.txt`). For this task:
    `dig_expert.py`; `loop/takeover.json` (keys of TAKEOVER in `training/dig_test_rooms.py`); `loop/tools/`.
 7. Add the ledger entry before running anything: id, hypothesis, the change, the suites to run, the keep rule
    (which numbers must move how far, against which run, and what must not get worse beyond its paired standard
-   error), and what you expect.
-8. Commit only the files you changed: `git add <files> && git commit -m "loop <id>: <change>"`.
+   error), and what you expect. A small effect counts only if the change repeats it on other scenes: queue the suite
+   with `--repeat` too. The baseline needs its `--repeat` run from before the change, as suites run the code as it is
+   then: if it has none, queue only that and change nothing in this iteration. Commit the ledger on its own:
+   `git add loop/LEDGER.md && git commit -m "loop <id>: ledger"`.
+8. Commit the change apart from it, only the files you changed: `git add <files> && git commit -m "loop <id>: <change>"`.
 9. Mode `supervised`: write the proposal to `loop/proposals/<id>.md` (the ledger entry plus the diff summary) and end;
    the person queues it. Mode `unattended`: queue the suites with `python3 loop/enqueue.py eval ...` and then
    `python3 loop/enqueue.py iterate`, and end.

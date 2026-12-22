@@ -7,7 +7,6 @@ Only the main thread touches USD or Kit input. The worker owns model history.
 
 import importlib.util
 import json
-import os
 import sys
 import threading
 import time
@@ -16,6 +15,8 @@ from pathlib import Path
 
 import numpy as np
 from scipy.spatial.transform import Rotation
+
+from actuator_repo import actuator_checkout
 
 ROOT = Path(__file__).resolve().parent
 ARM_JOINTS = ("revolute_lift", "revolute_tilt", "revolute_tool")
@@ -30,13 +31,6 @@ DT = 0.01
 # stronger (push/pull 0.65, dump/curl 0.56: less piston area on the rod side), so lower = 0.6 x lift, unmeasured.
 STALL_NM = ((22.0, 22.0), (20.0, 32.0), (12.0, 18.0), (6.0, 10.0))
 GAMEPAD_DEADZONE = 0.30  # Direct valve teleop in Isaac-hydraulic-actuator/sim.py.
-
-
-def actuator_checkout(path=None):
-    path = Path(path or os.environ.get("HYDRAULIC_ACTUATOR_REPO", ROOT.parent / "Isaac-hydraulic-actuator"))
-    if not (path / "actuators/hydraulic_actuator.py").is_file():
-        raise FileNotFoundError(f"Hydraulic actuator checkout not found: {path}; use --actuator-repo PATH")
-    return path.resolve()
 
 
 def load_source(path, name):

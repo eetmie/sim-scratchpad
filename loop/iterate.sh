@@ -13,8 +13,13 @@ if grep -qx "status: approved" loop/OBJECTIVE.md && [ "${1:-}" != --supervised ]
 mkdir -p logs/loop/iterations loop/proposals
 today=$(find logs/loop/iterations -name 'it*.log' -newermt "$(date +%F)" | wc -l)
 if [ "$today" -ge "${LOOP_PER_DAY:-16}" ]; then echo "daily limit reached ($today)"; exit 0; fi
-n=$(find logs/loop/iterations -name 'it*.log' | wc -l)
-id=$(printf "it%03d" $((n + 1)))
+id=$(python3 loop/enqueue.py next-id)
+isaac="$(cd ../.. && pwd)/.venv/bin/python"  # has Warp and USD, which the expert probes need
+# This computer has no git identity: commit as the author of the last commit, or git may refuse the loop's commits.
+GIT_AUTHOR_NAME=$(git log -1 --format=%an) GIT_AUTHOR_EMAIL=$(git log -1 --format=%ae)
+export GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME=$GIT_AUTHOR_NAME GIT_COMMITTER_EMAIL=$GIT_AUTHOR_EMAIL
+# The probes in loop/tools run for 2 to 20 minutes, past the Bash tool's usual limit.
+export BASH_DEFAULT_TIMEOUT_MS=1800000 BASH_MAX_TIMEOUT_MS=3600000
 echo "$(date '+%F %T') $id ($mode)"
 # Edit and Write rights: the loop's own notes, plus what loop/task.json lists as editable (a folder: anything in it).
 mapfile -t editable < <(python3 -c '
@@ -24,11 +29,12 @@ for path in json.load(open("loop/task.json"))["editable"]:
     print(f"Edit({pattern})"); print(f"Write({pattern})")')
 claude -p "$(cat loop/PROMPT.md)
 
-Mode: $mode. Your iteration id: $id. Today: $(date +%F)." \
+Mode: $mode. Your iteration id: $id. Today: $(date +%F). Isaac Python: $isaac" \
   --permission-mode dontAsk --no-session-persistence --output-format text --max-budget-usd "${LOOP_BUDGET_USD:-5}" \
   --allowedTools "Read" "Glob" "Grep" \
     "Edit(loop/LEDGER.md)" "Write(loop/proposals/**)" "${editable[@]}" \
     "Bash(python3 loop/check_locked.py)" "Bash(python3 loop/enqueue.py *)" \
+    "Bash(python3 loop/preflight.py)" "Bash($isaac loop/tools/*)" \
     "Bash(training/.venv/bin/python loop/report.py *)" "Bash(training/.venv/bin/python loop/tools/*)" \
     "Bash(git status*)" "Bash(git diff*)" "Bash(git log*)" "Bash(git show*)" "Bash(git add *)" \
     "Bash(git commit *)" "Bash(git revert --no-edit *)" \

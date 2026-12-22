@@ -6,7 +6,7 @@
   "report": "loop/report.py",
   "suites": "loop/suites.json",
   "locked": "loop/locked.txt",
-  "test_seeds": [900000, 910000, 930000, 940000],
+  "test_seeds": [900000, 910000, 920000, 921000, 930000, 940000],
   "seed_block": 100,
   "collect_seed_min": 500000
 }

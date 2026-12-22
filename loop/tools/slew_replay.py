@@ -8,8 +8,10 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
-REPO = ROOT.parent / "Isaac-hydraulic-actuator"
 sys.path.insert(0, str(ROOT))
+from actuator_repo import actuator_checkout  # noqa: E402
+
+REPO = actuator_checkout()
 
 
 def load(path):

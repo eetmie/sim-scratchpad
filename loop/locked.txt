@@ -14,7 +14,11 @@ loop/check_locked.py
 loop/locked.txt
 loop/task.json
 loop/enqueue.py
+loop/preflight.py
 training/run_queue.sh
+# what the judging reads the recordings with
+raw_log.py
+raw_to_lerobot.py
 
 # The loop's rules and its goal (the person's to change)
 loop/PROMPT.md
@@ -27,9 +31,73 @@ scene_sand.py
 sand_random.py
 collect_batched.py
 launch_3dgs.py
+soil.py
+soil_mpm.py
+soil_load.py
+world_contact.py
+basin_contact.py
+floating_base.py
+scene_motion.py
+kit_input.py
+config/sand.json
+demo_env.usd
+assets/container.usd
+assets/excavator_bucket.usd
+assets/room_cutout_sh0.usdz
+
+# What the policy and the expert see of it: cameras, sensor errors, height maps
+sand_texture.py
+ir_views.py
+sensor_noise.py
+config/noise.json
+depth_mapping.py
+robot_mapping.py
+mapping_sources.py
+heightmap_config.py
+offline_maps.py
+camera_calibration/capture.py
+camera_calibration/usd_cameras.py
+ros2/map_contract.py
+ros2/robot_boxes.py
+ros2/sensors.py
+ros2/viewer_bridge.py
+ros2/viewer_scene.py
+config/heightmaps/arm.json
+config/heightmaps/cabin.json
+config/heightmaps/fastdem.yaml
+config/heightmaps/heightmaps.json
+config/heightmaps/pipeline.json
+
+# The external valve models, in the pinned load-gate checkout. New models are new physics: a new baseline.
+actuator_repo.py
+actuator:actuators/__init__.py
+actuator:actuators/hydraulic_actuator.py
+actuator:hydraulic_controller/__init__.py
+actuator:hydraulic_controller/core.py
+actuator:endstop_guard.py
+actuator:models/actuator_pivot/mlp_state_dict.pt
+actuator:models/actuator_pivot/model_meta.json
+actuator:models/actuator_pivot/x_mean.npy
+actuator:models/actuator_pivot/x_std.npy
+actuator:models/actuator_pivot/y_mean.npy
+actuator:models/actuator_pivot/y_std.npy
+actuator:models/slew/mlp_state_dict.pt
+actuator:models/slew/model_meta.json
+actuator:models/slew/x_mean.npy
+actuator:models/slew/x_std.npy
+actuator:models/slew/y_mean.npy
+actuator:models/slew/y_std.npy
 
 # The expert's scene setup and measurements (its planning stays open)
 dig_expert.py::DigExpert.randomize
 dig_expert.py::DigExpert.container_ml
 dig_expert.py::DigExpert.__init__
 dig_expert.py::container_top
+dig_expert.py::DigExpert._place
+dig_expert.py::DigExpert._draw_start
+dig_expert.py::RANGES
+dig_expert.py::MACHINE
+dig_expert.py::LIGHTS
+# these two also decide which drawn scenes are within reach
+dig_expert.py::MAX_POUR_REACH
+dig_expert.py::POUR_BEYOND
