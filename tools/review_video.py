@@ -1,6 +1,6 @@
-"""One plain H.264 MP4 per recorded episode, to watch a --raw-log dataset on any computer.
+"""One plain H.264 MP4 per recorded episode, to watch a --bags dataset on any computer.
 
-    uv run --no-sync python tools/review_video.py logs/datasets/NAME/raw/env_* --out logs/datasets/NAME/review
+    uv run --no-sync python tools/review_video.py logs/datasets/NAME/bags/env_* --out logs/datasets/NAME/review
 
 Cameras on top; below them the two height map images, joint angles and commands: what the LeRobot dataset holds.
 """
@@ -14,7 +14,8 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from raw_to_lerobot import JOINTS, read_episodes  # noqa: E402
+from bag_to_lerobot import read_episodes  # noqa: E402
+from robot_dataset import JOINTS  # noqa: E402
 
 MAP = 320
 
@@ -37,20 +38,20 @@ def picture(images, state, action, title):
     middle, reach = width - 170, 140
     for i, name in enumerate(JOINTS.values()):
         y = height + 85 + 60 * i
-        text(canvas, f"{name:6s} {np.rad2deg(state[i]):7.1f} deg", 2 * MAP + 20, y)
+        text(canvas, f"{name:6s} {state[i]:7.1f} deg", 2 * MAP + 20, y)
         cv2.rectangle(canvas, (middle - reach, y - 16), (middle + reach, y + 4), 90, 1)
         cv2.rectangle(canvas, (middle, y - 15), (middle + round(reach * float(np.clip(action[i], -1, 1))), y + 3), 230, -1)
     text(canvas, "bars: valve command, -1 to 1", 2 * MAP + 20, height + MAP - 12, 0.5)
     return canvas
 
 
-def review(raw, out):
+def review(recording, out):
     import av
 
     made = []
-    for frames, info in read_episodes(raw):
-        title = f"{Path(raw).name} episode {info['episode'] + 1}"
-        path = Path(out) / f"{Path(raw).name}_episode_{info['episode'] + 1:03d}.mp4"
+    for frames, info in read_episodes(recording):
+        title = f"{recording.name} episode {info['episode'] + 1}"
+        path = Path(out) / f"{recording.name}_episode_{info['episode'] + 1:03d}.mp4"
         video = stream = None
         for count, (_, images, state, action) in enumerate(frames):
             canvas = picture(images, state, action, f"{title}  {count / 30:5.1f} s")
@@ -71,13 +72,13 @@ def review(raw, out):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("raw", type=Path, nargs="+", help="Directories given to --raw-log")
+    parser.add_argument("recordings", type=Path, nargs="+", help="Directories of episode bags, or single bags")
     parser.add_argument("--out", type=Path, required=True, help="New directory for the videos")
     args = parser.parse_args()
-    args.raw = [path for path in args.raw if path.is_dir()]  # env_* also matches the rooms' log files
+    args.recordings = [path for path in args.recordings if path.is_dir()]  # env_* also matches the rooms' log files
     args.out.mkdir(parents=True)
-    with ProcessPoolExecutor(min(4, len(args.raw))) as pool:
-        for made in pool.map(review, args.raw, [args.out] * len(args.raw)):
+    with ProcessPoolExecutor(min(4, len(args.recordings))) as pool:
+        for made in pool.map(review, args.recordings, [args.out] * len(args.recordings)):
             for name, frames, result in made:
                 print(f"{name}: {frames / 30:.0f} s, success {result.get('success')}, {result.get('container_ml')} ml")
 

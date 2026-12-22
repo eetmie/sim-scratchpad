@@ -16,7 +16,7 @@ import numpy as np
 LOOP = Path(__file__).resolve().parent
 ROOT = LOOP.parent
 sys.path[:0] = [str(ROOT / "training"), str(ROOT)]
-from raw_log import read_records  # noqa: E402
+from bag_log import read_records, rooms  # noqa: E402
 from scorecard import STUCK_S, from_recordings  # noqa: E402
 from dig_test import load as results  # noqa: E402
 
@@ -28,9 +28,9 @@ DEPTH_HZ = 5
 def floor_time(run):
     """{(room, episode): (share of time on the floor, longest spell [s])} from the depth records' teeth height."""
     out = {}
-    for raw in sorted(p for p in (run / "raw").glob("env_*") if p.is_dir()):
-        room, z = int(raw.name.split("_")[1]), {}
-        for kind, meta, arrays in read_records(raw / "frames.raw", decode=False):
+    for recording in rooms(run):
+        room, z = int(recording.name.split("_")[1]), {}
+        for kind, meta, arrays in read_records(recording, decode=False):
             if kind == "depth":
                 z.setdefault(meta["episode"], []).append(float(arrays["state/fk_xyz_m"][2]))
         for number, (episode, values) in enumerate(sorted(z.items())):

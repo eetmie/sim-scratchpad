@@ -2,7 +2,7 @@
 
     uv run python unpack_frames.py /data/datasets/sand_splat_01/lerobot --out ../logs/frames/sand_splat_01
 
-One uint8 file per image key, <key>.u8, with every dataset frame in order (frame, height, width), one grey channel.
+One uint8 file per image, <name>.u8 with the short names of inputs.py, with every dataset frame in order (frame, height, width), one grey channel.
 Cameras are reduced to --camera-size; height maps keep their own size. ``frames.json`` describes the files and is
 written last: without it the folder is incomplete.
 """
@@ -16,8 +16,7 @@ import av
 import cv2
 import numpy as np
 import pyarrow.parquet as pq
-
-MAPS = ("heightmap", "surround")
+from inputs import MAPS, NAMES
 
 
 def unpack(job):
@@ -64,7 +63,7 @@ def main():
     for key, feature in info["features"].items():
         if feature["dtype"] != "video":
             continue
-        name = key.rsplit(".", 1)[1]
+        name = NAMES[key.rsplit(".", 1)[1]]
         height, width = feature["shape"][:2] if name in MAPS else args.camera_size
         target, shape = args.out / f"{name}.u8", (total, height, width)
         np.memmap(target, np.uint8, "w+", shape=shape).flush()

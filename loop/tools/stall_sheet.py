@@ -7,7 +7,8 @@ import numpy as np
 import cv2
 
 sys.path.insert(0, ".")
-from raw_log import read_records
+from pathlib import Path
+from bag_log import read_records, rooms
 
 out, room, episode, runs = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4:]
 AXES = ("slew", "lift", "tilt", "scoop")
@@ -25,7 +26,7 @@ def longest_still(q, window=8.0):
 
 def load(run):
     q, cmd, cabin, arm, valves, ep = [], [], {}, {}, np.zeros(4), None
-    for kind, meta, arrays in read_records(f"{run}/raw/env_{room}/frames.raw"):
+    for kind, meta, arrays in read_records(rooms(Path(run))[0].with_name(f"env_{room}")):
         if kind == "episode":
             ep = meta["episode"]
             if ep > episode:

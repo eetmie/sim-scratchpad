@@ -11,7 +11,19 @@ import pytest
 pytest.importorskip("pxr")
 from collect_batched import Frame, Later, Link, QueuedWriter, Room
 from pxr import Gf, Sdf, Usd, UsdGeom
-from raw_log import RecordWriter, read_records
+
+
+class Kept:
+    """In place of EpisodeBags."""
+
+    def __init__(self):
+        self.records = []
+
+    def write(self, kind, meta, arrays):
+        self.records.append((kind, meta, {name: np.asarray(value) for name, value in arrays.items()}))
+
+    def close(self):
+        pass
 
 
 def scene():
@@ -78,7 +90,8 @@ def test_records_keep_their_order_while_images_are_late(tmp_path):
         def check(self):
             pass
 
-    writer = QueuedWriter(RecordWriter(tmp_path / "frames.raw"))
+    kept = Kept()
+    writer = QueuedWriter(kept)
     frames = [Frame(0) for _ in range(3)]
     for number, frame in enumerate(frames):
         writer.write("exposure", {"n": number}, {"ir": Later(frame, "cabin", Renderer())})
@@ -92,7 +105,7 @@ def test_records_keep_their_order_while_images_are_late(tmp_path):
 
     threading.Thread(target=render).start()
     writer.close()
-    records = list(read_records(tmp_path / "frames.raw"))
+    records = kept.records
     assert [(kind, meta["n"]) for kind, meta, _ in records] == [(k, n) for n in range(3) for k in ("exposure", "command")]
     for _, meta, arrays in records[::2]:
         assert (arrays["ir"] == meta["n"]).all() and arrays["ir"].dtype == np.uint8
@@ -105,7 +118,7 @@ def test_a_lost_renderer_fails_the_recording(tmp_path):
 
     frame = Frame(0)
     frame.done.set()
-    writer = QueuedWriter(RecordWriter(tmp_path / "frames.raw"))
+    writer = QueuedWriter(Kept())
     writer.write("exposure", {}, {"ir": Later(frame, "cabin", Renderer())})
-    with pytest.raises(RuntimeError, match="raw log"):
+    with pytest.raises(RuntimeError, match="Writing the bag"):
         writer.close()

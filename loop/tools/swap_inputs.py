@@ -17,7 +17,6 @@ import torch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "training")]
 from frames_dataset import FrameDataset, variant_metadata  # noqa: E402
-from inputs import PREFIX  # noqa: E402
 from lerobot.datasets.dataset_metadata import LeRobotDatasetMetadata  # noqa: E402
 from policy_server import Policy  # noqa: E402
 
@@ -52,7 +51,7 @@ def main():
                 rows = np.arange(a, min(a + 64, len(items)))
                 b = {}
                 for k in (*policy.images, "state"):
-                    key = "observation.state" if k == "state" else PREFIX + k
+                    key = "observation.state" if k == "state" else policy.keys[k]
                     src = other[rows] if k in swapped else rows
                     b[key] = stack[key][src].float() / (1 if k == "state" else 255)
                 with torch.no_grad():

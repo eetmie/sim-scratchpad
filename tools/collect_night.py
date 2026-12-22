@@ -9,7 +9,7 @@ same command again continues the dataset. Further arguments go to collect_batche
 alternates sessions of short and long episodes; --episodes counts the short ones, and long sessions get fewer so that
 every session lasts about as long.
 
-Afterwards: uv run --script raw_to_lerobot.py /data/datasets/NAME/session_*/raw/env_* --root DIR --repo-id local/NAME
+Afterwards: uv run --script bag_to_lerobot.py /data/datasets/NAME/session_*/bags/env_* --root DIR --repo-id local/NAME
 """
 
 import argparse
@@ -24,7 +24,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
-from raw_log import read_records  # noqa: E402
+from bag_log import read_records, rooms  # noqa: E402
 
 FPS = 30
 MIN_FREE = 20 << 30  # bytes left on the disk to start another session
@@ -34,13 +34,11 @@ def successful(session):
     """(successful episodes, all episodes, seconds of data to train on) in one session's rooms. With expert segments
     only the frames of the parts to keep count."""
     good = total = frames = 0
-    for path in sorted(session.glob("raw/env_*/frames.raw")):
-        counts, segment, started = Counter(), None, False
-        for kind, meta, _ in read_records(path, decode=False):
+    for recording in rooms(session):
+        counts, started = Counter(), False
+        for kind, meta, _ in read_records(recording, decode=False):
             if kind == "command":
-                segment = meta.get("segment")
-            elif kind == "exposure":
-                counts[segment] += 1
+                counts[meta.get("segment")] += 1
             elif kind in ("episode", "close"):
                 if started:
                     total, end = total + 1, meta["event_info"]["end"]
@@ -55,7 +53,7 @@ def run(session, args, cycles, seed, extra):
     """Run one session; False if it failed or froze."""
     episodes = max(1, round(args.episodes * args.cycles[0] / cycles))
     command = [sys.executable, str(HERE / "collect_batched.py"), "--envs", str(args.envs),
-               "--raw-log", str(session / "raw"), "--depth-out", str(session / "depth"), "--ir-width", "640",
+               "--bags", str(session / "bags"), "--depth-out", str(session / "depth"), "--ir-width", "640",
                "--sand-seed", str(seed), "--expert", str(cycles), "--episodes", str(episodes), *extra]
     with open(session / "collect.log", "w") as log:
         process = subprocess.Popen(command, cwd=HERE, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -63,7 +61,7 @@ def run(session, args, cycles, seed, extra):
     try:
         while process.poll() is None:
             time.sleep(10)
-            changed = max(changed, *(path.stat().st_mtime for path in session.glob("raw/env_*/frames.raw")), 0)
+            changed = max(changed, *(path.stat().st_mtime for path in session.glob("bags/env_*/*/*.mcap")), 0)
             if time.time() - changed > 60 * args.stale_min:
                 print(f"{session.name}: nothing recorded for {args.stale_min:g} min, ending it", flush=True)
                 break

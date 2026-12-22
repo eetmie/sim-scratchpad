@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 from ros2.map_contract import FRONT_FRAME, SURROUND_FRAME, image_calibration
 from ros2.robot_boxes import read_urdf
+from ros2.sensors import ROTATED_180_ON_ROBOT, camera_frame, ir_frame
 from scipy.spatial.transform import Rotation
 
 
@@ -59,9 +60,10 @@ class ViewerScene:
                 ]
             )
             for name, parent in (("cabin", "upper_carriage"), ("arm", "tilt_boom")):
-                transforms.append(
-                    (parent, f"{name}_camera", np.linalg.inv(links[parent]) @ arrays[f"optical_to_world_{name}"])
-                )
+                pose = np.linalg.inv(links[parent]) @ arrays[f"optical_to_world_{name}"]
+                if name in ROTATED_180_ON_ROBOT:
+                    pose = pose @ np.diag([-1.0, -1.0, 1.0, 1.0])
+                transforms.append((parent, camera_frame(name), pose))
         images = {}
         if ir_views is not None:
             for name, pixels in ir_views.images.items():
@@ -72,6 +74,6 @@ class ViewerScene:
                 pose[:3, :3] = Rotation.from_quat(mount["quaternion_xyzw"]).as_matrix()
                 pose[:3, 3] = mount["translation_m"]
                 parent = info["parent"].rsplit("/", 1)[-1]
-                transforms.append((parent, f"{name}_ir_optical", pose @ roll))
+                transforms.append((parent, ir_frame(name), pose @ roll))
                 images[name] = (pixels, intr)
         return {"transforms": transforms, "joints": joint_positions(links, self.joints), "images": images}

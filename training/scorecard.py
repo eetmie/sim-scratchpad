@@ -33,6 +33,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
+from bag_log import rooms  # noqa: E402
 from dig_test import load as results  # noqa: E402
 
 FPS = 30
@@ -43,13 +44,13 @@ FAST_HZ, CHUNK = 3.0, 15
 KEYS = ("still_s", "reversals_per_min", "small", "cycles", "minutes", "travel_per_s", "fast", "chunk")
 
 
-def episodes(raw):
+def episodes(recording):
     """Joint angles [deg] and valve commands of each episode of one room's recording, in the order they ran."""
-    from raw_log import read_records
-    from raw_to_lerobot import JOINTS
+    from bag_log import read_records
+    from robot_dataset import JOINTS
     order = None
     out, joints, commands, command = [], [], [], np.zeros(4)
-    for kind, meta, arrays in read_records(raw / "frames.raw"):
+    for kind, meta, arrays in read_records(recording, decode=False):
         if kind == "layout" and order is None:
             order = [meta["joints"].index(name) for name in JOINTS]
         elif kind == "command":
@@ -128,9 +129,9 @@ def from_recordings(folder):
         if all(set(KEYS) <= value.keys() for value in cached.values()):
             return cached
     out = {}
-    for raw in sorted(path for path in (folder / "raw").glob("env_*") if path.is_dir()):
-        room = int(raw.name.split("_")[1])
-        for number, (q, c) in enumerate(episodes(raw)):
+    for recording in rooms(folder):
+        room = int(recording.name.split("_")[1])
+        for number, (q, c) in enumerate(episodes(recording)):
             out[(room, number)] = scene(q, c)
     cache.write_text(json.dumps({json.dumps(list(key)): value for key, value in out.items()}))
     return out
@@ -169,7 +170,7 @@ def main():
     args = parser.parse_args()
     runs = [run for folder in args.folders for run in sorted(folder.glob("*/settings.json"))]
     finished = [run for run in runs if "minutes" in json.loads(run.read_text())]  # written when a test ends
-    runs = [run.parent for run in finished if (run.parent / "raw").exists()]
+    runs = [run.parent for run in finished if rooms(run.parent)]
     with ProcessPoolExecutor(args.workers) as pool:
         done = dict(zip(runs, pool.map(from_recordings, runs)))
     for folder in args.folders:

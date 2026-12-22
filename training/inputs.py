@@ -11,6 +11,8 @@ VARIANTS = {
     "cabin_arm_current": ("cabin", "arm", "heightmap"),
 }
 MAPS = ("heightmap", "surround")
+KEYS = {"cabin": "cam2", "arm": "cam1", "heightmap": "heightmap_front", "surround": "heightmap_surround"}  # in datasets
+NAMES = {key: name for name, key in KEYS.items()}
 SIZES = {"cabin": (240, 320), "arm": (240, 320), "surround": (256, 256), "heightmap": (256, 256)}  # height, width
 STATE = ("lift", "tilt", "scoop")  # of slew, lift, tilt, scoop: the real machine has no slew sensor
 PREFIX = "observation.images."
@@ -27,5 +29,5 @@ def policy_image(name, grey):
 
 
 def policy_state(joints):
-    """Lift, tilt and scoop angle [rad] from slew, lift, tilt, scoop."""
+    """Lift, tilt and scoop angle from slew, lift, tilt, scoop, in the same unit."""
     return np.asarray(joints, dtype=np.float32)[..., 1:]

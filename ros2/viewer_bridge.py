@@ -12,8 +12,25 @@ import threading
 import time
 
 import numpy as np
-from ros2.map_contract import FRONT_FRAME, SURROUND_FRAME, depth_millimetres, grid_points, height_image, height_metres
-from ros2.sensors import COMMAND_SIGN, COMMAND_TIMEOUT_S, COMMAND_TOPIC, EPISODE_REQUEST_TOPIC
+from ros2.map_contract import (
+    FRONT_FRAME,
+    SURROUND_FRAME,
+    depth_millimetres,
+    grid_points,
+    height_image,
+    height_metres,
+    maps_metadata,
+    turned_intrinsics,
+)
+from ros2.sensors import (
+    APPLIED_COMMAND_TOPIC,
+    COMMAND_SIGN,
+    COMMAND_TIMEOUT_S,
+    COMMAND_TOPIC,
+    EPISODE_REQUEST_TOPIC,
+    camera_frame,
+    ir_frame,
+)
 from scipy.spatial.transform import Rotation
 
 logger = logging.getLogger(__name__)
@@ -32,7 +49,7 @@ class ViewerRosBridge:
         from rclpy.qos import DurabilityPolicy, QoSProfile
         from rosgraph_msgs.msg import Clock
         from sensor_msgs.msg import CameraInfo, Image, JointState, PointCloud2, PointField, TimeReference
-        from std_msgs.msg import Header, String
+        from std_msgs.msg import Float32MultiArray, Header, MultiArrayDimension, String
 
         if cloud_hz is not None and (not math.isfinite(cloud_hz) or cloud_hz < 0):
             raise ValueError("ROS cloud frequency must be finite and nonnegative")
@@ -49,6 +66,8 @@ class ViewerRosBridge:
             TimeReference=TimeReference,
             Header=Header,
             String=String,
+            Float32MultiArray=Float32MultiArray,
+            MultiArrayDimension=MultiArrayDimension,
         )
         self.connect(ros_args)
         self.publishers = {}
@@ -60,6 +79,7 @@ class ViewerRosBridge:
         # Extra fields for the next start and end events; an episode only ends as a success when told so.
         self.event_info = {"start": {}, "end": {"success": False}}
         self.episode_requests = collections.deque()
+        self.received_valves = None  # the last command from ROS, once start_teleop listens
         self.clock_mode = clock_mode
 
         def publisher(key, message, topic, qos=QUEUE):
@@ -67,6 +87,7 @@ class ViewerRosBridge:
 
         publisher("clock", Clock, "/clock")
         publisher("joints", JointState, "/joint_states")
+        publisher("applied", Float32MultiArray, APPLIED_COMMAND_TOPIC)
         publisher("host_time", TimeReference, "/excavator/time/host_capture")
         publisher("host_steady", TimeReference, "/excavator/time/host_monotonic")
         publisher("source_time", TimeReference, "/excavator/time/source_capture")
@@ -94,35 +115,12 @@ class ViewerRosBridge:
             if depth:
                 publisher(f"depth_{name}", Image, prefix + "/depth/image_raw")
                 publisher(f"depth_info_{name}", CameraInfo, prefix + "/depth/camera_info")
-        metadata = {
-            "backend": profile["mapping_backend"],
-            "robot_revision": profile.get("robot_revision"),
-            "front": {**profile["front"], "frame_id": FRONT_FRAME},
-            "surround": {**profile["surround"], "frame_id": SURROUND_FRAME},
-            "height_units": "metres above registered sand reference; NaN unknown",
-            "layout": "row decreases X; column decreases Y; cell centres are half a cell inside bounds",
-            "gray": {
-                "zero_height": 128,
-                "limit_m": profile["height_color_limit_m"],
-                "negative_limit": 16,
-                "positive_limit": 240,
-                "unknown": 0,
-            },
-            "age_units": profile.get("map_age_units", "nominal dataset frames"),
-            "age_unknown": 65535,
-            "clock_mode": clock_mode,
-            "clock_epoch_s": 1,
-            "time_reference": (
-                "headers use /clock; host_capture is Unix UTC; host_monotonic is steady host time; "
-                "source_capture is recorded host monotonic"
-            ),
-            "raw_depth": "16UC1 millimetres; unrotated physical optical frame; zero invalid" if depth else "disabled",
-        }
+        metadata = maps_metadata(profile, clock_mode, depth=depth)
         self.publishers["metadata"].publish(String(data=json.dumps(metadata)))
         self.clock(1_000_000_000)
 
     def connect(self, ros_args):
-        """Create the node, its executor and the TF broadcaster; raw_to_bag.py substitutes a bag writer."""
+        """Create the node, its executor and the TF broadcaster."""
         import rclpy
         from rclpy.context import Context
         from rclpy.executors import SingleThreadedExecutor
@@ -146,8 +144,6 @@ class ViewerRosBridge:
 
         self.unconfirmed = 0
         publishers = {**self.publishers, "tf": self.tf.pub_tf}
-        if hasattr(self, "command_publisher"):
-            publishers["command"] = self.command_publisher
         deadline = time.monotonic() + CONFIRM_TIMEOUT_S
         late = [key for key, publisher in publishers.items()
                 if not publisher.wait_for_all_acked(Duration(seconds=max(0.0, deadline - time.monotonic())))]
@@ -195,14 +191,10 @@ class ViewerRosBridge:
             self.received_valves = time.monotonic(), tuple(v * sign for v, sign in zip(values, COMMAND_SIGN))
 
     def publish_command(self, valves):
-        """Publish a scripted operator's valve command [slew, lift, tilt, scoop] (URDF signs) as teleop would."""
-        if not hasattr(self, "command_publisher"):
-            from std_msgs.msg import Float32MultiArray
-
-            self.command_publisher = self.node.create_publisher(Float32MultiArray, COMMAND_TOPIC, QUEUE)
-            self.command_type = Float32MultiArray
-        values = [float(v * sign) for v, sign in zip(valves, COMMAND_SIGN)]
-        self.command_publisher.publish(self.command_type(data=values))
+        """Say what the valves are told: [slew, lift, tilt, scoop] in URDF signs."""
+        message = self.types["Float32MultiArray"](data=[float(v * sign) for v, sign in zip(valves, COMMAND_SIGN)])
+        message.layout.dim = [self.types["MultiArrayDimension"](label="slew,lift,tilt,scoop", size=4, stride=4)]
+        self.publishers["applied"].publish(message)
 
     def receive_episode_request(self, msg):
         if msg.data in ("keep", "discard"):
@@ -309,9 +301,11 @@ class ViewerRosBridge:
             )
         )
         for name, (pixels, intr) in state["images"].items():
-            frame = f"{name}_ir_optical"
+            frame = ir_frame(name)
             self.image(f"ir_{name}", pixels, "mono8", stamp_ns, frame)
             self.camera_info(f"ir_info_{name}", intr, stamp_ns, frame)
+        if self.received_valves is not None:  # after the images, as the expert's
+            self.publish_command(self.valves())
 
     def publish_maps(self, arrays, stamp_ns):
         limit = self.profile["height_color_limit_m"]
@@ -356,18 +350,14 @@ class ViewerRosBridge:
             if f"depth_{name}" not in self.publishers:
                 continue
             sensor = self.profile["sensors"][name]
-            frame = f"{name}_camera"
+            frame = camera_frame(name)
             if self.publishers[f"depth_{name}"].get_subscription_count():
                 self.image(
                     f"depth_{name}", depth_millimetres(arrays[f"depth_{name}_z16"], sensor), "16UC1", stamp_ns, frame
                 )
             if not self.publishers[f"depth_info_{name}"].get_subscription_count():
                 continue
-            intr = {
-                **sensor["depth_intrinsics"],
-                "cx": sensor["depth_intrinsics"]["ppx"],
-                "cy": sensor["depth_intrinsics"]["ppy"],
-            }
+            intr = turned_intrinsics(sensor["depth_intrinsics"], sensor["rotation_deg"])
             self.camera_info(f"depth_info_{name}", intr, stamp_ns, frame)
 
     def close(self):

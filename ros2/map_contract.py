@@ -15,6 +15,14 @@ def height_metres(mm):
     return height
 
 
+def height_millimetres(metres):
+    """What height_metres was given."""
+    mm = np.full(metres.shape, UNKNOWN_MM, np.int16)
+    known = np.isfinite(metres)
+    mm[known] = np.rint(metres[known] * 1000.0)
+    return mm
+
+
 def height_image(mm, limit_m=0.12):
     gray = np.rint(128 + 112 * np.clip(np.asarray(mm, float) / (1000 * limit_m), -1, 1)).astype("u1")
     gray[np.asarray(mm) == UNKNOWN_MM] = 0
@@ -29,13 +37,47 @@ def grid_points(height, x_m, y_m, cell_m):
 
 
 def depth_millimetres(z16, sensor):
-    """Recorder Z16 -> ROS 16UC1 millimetres in the physical, unrotated optical frame."""
-    pixels = np.asarray(z16)
-    if sensor["rotation_deg"] == 180:
-        pixels = pixels[::-1, ::-1]
-    mm = np.rint(pixels.astype(float) * sensor["depth_scale_m"] * 1000)
+    """Recorder Z16 -> ROS 16UC1 millimetres. The pixels stay turned as the infrared images are."""
+    mm = np.rint(np.asarray(z16).astype(float) * sensor["depth_scale_m"] * 1000)
     mm[(mm < 1) | (mm > 65535) | ~np.isfinite(mm)] = 0
     return np.ascontiguousarray(mm, dtype="<u2")
+
+
+def maps_metadata(profile, clock_mode, *, depth):
+    """What /excavator/maps/metadata says about the maps, images and clock."""
+    return {
+        "backend": profile["mapping_backend"],
+        "robot_revision": profile.get("robot_revision"),
+        "front": {**profile["front"], "frame_id": FRONT_FRAME},
+        "surround": {**profile["surround"], "frame_id": SURROUND_FRAME},
+        "height_units": "metres above registered sand reference; NaN unknown",
+        "layout": "row decreases X; column decreases Y; cell centres are half a cell inside bounds",
+        "gray": {
+            "zero_height": 128,
+            "limit_m": profile["height_color_limit_m"],
+            "negative_limit": 16,
+            "positive_limit": 240,
+            "unknown": 0,
+        },
+        "age_units": profile.get("map_age_units", "nominal dataset frames"),
+        "age_unknown": 65535,
+        "clock_mode": clock_mode,
+        "clock_epoch_s": 1,
+        "time_reference": (
+            "headers use /clock; host_capture is Unix UTC; host_monotonic is steady host time; "
+            "source_capture is recorded host monotonic"
+        ),
+        "raw_depth": "16UC1 millimetres; turned as the infrared images, and so is its frame; zero invalid"
+        if depth else "disabled",
+    }
+
+
+def turned_intrinsics(sensor, rotation_deg):
+    """The SDK's depth intrinsics, which are those of unturned pixels, for pixels stored turned by 0 or 180 degrees."""
+    turned = {0: False, 180: True}[rotation_deg]
+    return {**{key: sensor[key] for key in ("width", "height", "fx", "fy")}, "coeffs": list(sensor["coeffs"]),
+            "cx": sensor["width"] - 1 - sensor["ppx"] if turned else sensor["ppx"],
+            "cy": sensor["height"] - 1 - sensor["ppy"] if turned else sensor["ppy"]}
 
 
 def image_calibration(info):

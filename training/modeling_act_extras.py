@@ -17,7 +17,7 @@ known-flags into one token. That gives 8 x 8 tokens per map, as many as the ResN
 import einops
 import torch
 from configuration_act_extras import ACTExtrasConfig
-from inputs import MAPS, PREFIX
+from inputs import MAPS, NAMES, PREFIX
 from lerobot.policies.act.modeling_act import ACTDecoder, ACTEncoder, ACTPolicy
 
 
@@ -102,7 +102,7 @@ class ACTExtrasPolicy(ACTPolicy):
             joints.__class__, joints.share = HidingLinear, config.hide_joints
             joints.hidden = torch.nn.Parameter(torch.zeros(config.dim_model))
         if config.direct_maps:
-            is_map = [key.removeprefix(PREFIX) in MAPS for key in config.image_features]
+            is_map = [NAMES.get(name := key.removeprefix(PREFIX), name) in MAPS for key in config.image_features]
             if not any(is_map):
                 raise ValueError("direct_maps needs a height map among the inputs")
             width = self.model.encoder_img_feat_input_proj.in_channels  # the ResNet's channels, projected after

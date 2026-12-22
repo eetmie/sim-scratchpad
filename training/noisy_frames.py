@@ -21,7 +21,9 @@ import pyarrow.parquet as pq
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from raw_to_lerobot import IMAGES, read_episodes  # noqa: E402
+from bag_to_lerobot import read_episodes  # noqa: E402
+from inputs import NAMES  # noqa: E402
+from robot_dataset import IMAGES  # noqa: E402
 from sensor_noise import DEFAULT, load_config  # noqa: E402
 
 SIZE = (240, 320)
@@ -52,8 +54,8 @@ def convert(job):
             index = parts[at][1] + count - parts[at][3]
             if not np.array_equal(action, actions[index]):
                 raise RuntimeError(f"{raw} episode {info['episode']} frame {count} is not the dataset's")
-            for name, key in IMAGES.items():
-                image = seen[key]
+            for view, key in IMAGES.items():
+                name, image = NAMES[view], seen[key]
                 if image.shape != images[name].shape[1:]:
                     image = cv2.resize(image, SIZE[::-1], interpolation=cv2.INTER_AREA)
                 images[name][index] = image

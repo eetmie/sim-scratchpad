@@ -1,7 +1,8 @@
 """Pose, commands and bucket tip at every stall over 6 s in the long tests (no images decoded)."""
 import sys, json, numpy as np
 sys.path.insert(0, ".")
-from raw_log import read_records
+from pathlib import Path
+from bag_log import read_records, rooms
 def longest_still(q, window=8.0):
     best = a = at = 0
     for b in range(len(q)):
@@ -10,9 +11,10 @@ def longest_still(q, window=8.0):
     return at, at + best
 for run in sys.argv[1:]:
     name = run.rstrip("/").split("/")[-1]
-    for room in range(4):
+    for recording in rooms(Path(run)):
+        room = int(recording.name.split("_")[1])
         eps, ep, valves, tip = {}, None, np.zeros(4), np.full(3, np.nan)
-        for kind, meta, arrays in read_records(f"{run}/raw/env_{room}/frames.raw", decode=False):
+        for kind, meta, arrays in read_records(recording, decode=False):
             if kind == "episode": ep = meta["episode"]; eps.setdefault(ep, ([], [], []))
             elif kind == "command": valves = np.array(meta["valves"])
             elif kind == "depth": tip = arrays["state/fk_xyz_m"].copy()

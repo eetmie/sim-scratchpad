@@ -33,7 +33,7 @@ JOINTS = ("revolute_carriage", "revolute_lift", "revolute_tilt", "revolute_tool"
 # EMPTY_AFTER names: "raise" = only boom up out of the sand; "curl" = a new scoop, handed back as the load lifts
 # (if the plan has no such phase, after the whole plan). A bucket stuck in the sand with "loaded_ml" or more in it
 # finishes that scoop instead: boom up a little, curl shut, handed back as the load lifts. Command records carry who drove ("control"), so only
-# the expert's frames go into training (raw_to_lerobot.py --expert-segments). No new takeover for COOLDOWN_S after a
+# the expert's frames go into training (bag_to_lerobot.py --expert-segments). No new takeover for COOLDOWN_S after a
 # hand-back, at most MAX_PER_SCENE per scene, and a takeover ends after MAX_S whatever happens.
 TAKEOVER = {"floor_m": 0.015, "floor_s": 1.5, "still_deg": 8.0, "stall_s": 4.0, "deadzone": 0.3, "empty_ml": 100.0,
             "away_deg": 30.0, "cooldown_s": 2.0, "max_per_scene": 12, "max_s": 25.0,
@@ -59,7 +59,7 @@ class Latest:
 
 
 def hook_observations():
-    """Keep the newest images, maps and joint angles: the values the raw log records."""
+    """Keep the newest images, maps and joint angles: the values the bags record."""
     import depth_mapping
     import ir_views
     from ros2 import viewer_scene
@@ -97,13 +97,13 @@ def hook_observations():
         clear(mapping)
         Latest.maps = None
 
-    import raw_log
+    import bag_log
 
     def new_publish_command(log, valves):  # the command record also says who drove
         log.writer.write("command", {"valves": [float(v) for v in valves], "control": Latest.control,
                                      "trigger": Latest.trigger})
 
-    raw_log.RawLog.publish_command = new_publish_command
+    bag_log.BagLog.publish_command = new_publish_command
     ir_views.IRViews.read, viewer_scene.ViewerScene.sample = new_read, new_sample
     depth_mapping.DepthMapping.__init__ = new_create
     depth_mapping.DepthMapping.map_robot, depth_mapping.DepthMapping.clear = new_map_robot, new_clear
@@ -111,7 +111,7 @@ def hook_observations():
 
 def diggers(room):
     from dig_expert import LIGHTS, DigExpert, FinishScoop
-    from ros2.sensors import COMMAND_SIGN
+    from robot_dataset import native_degrees
 
     class TimedDigger(DigExpert):
         """The expert, for a fixed time per episode instead of a number of cycles."""
@@ -371,10 +371,10 @@ def diggers(room):
                 seen = {name: np.asarray(seen[name]) for name in self.images}
                 if Latest.mess:
                     seen = {name: Latest.mess.image(name, image) for name, image in seen.items()}
-                self.server.send((seen, Latest.joints))
+                self.server.send((seen, native_degrees(Latest.joints)))
                 self.chunk = self.server.recv()[:SETTINGS["execute"]]
             action, self.chunk = self.chunk[0], self.chunk[1:]
-            return action.astype(float) * COMMAND_SIGN
+            return action.astype(float)
 
     return PolicyDigger if SETTINGS["socket"] else TimedDigger
 

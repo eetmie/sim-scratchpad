@@ -53,9 +53,11 @@ def summary(name, runs):
 
 
 def sim_runs(run):
-    from raw_log import read_records
+    from pathlib import Path
+
+    from bag_log import read_records, rooms
     out = []
-    for f in sorted(glob.glob(f"{run}/raw/env_*/frames.raw")):
+    for f in rooms(Path(run)):
         valves, z, c, zz = np.zeros(4), np.nan, [], []
         for kind, meta, arrays in read_records(f, decode=False):
             if kind == "episode" and c:

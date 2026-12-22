@@ -6,7 +6,7 @@
     uv run python dig_test.py --table ../logs/dig_test
 
 Every digger gets the same --episodes scenes in each of --envs rooms, for --seconds of model time each. The recordings
-(raw/env_*) have the usual format, so tools/review_video.py makes videos of them.
+(bags/env_*) have the usual format, so tools/review_video.py makes videos of them.
 """
 
 import argparse
@@ -78,9 +78,9 @@ def run(args):
                     raise RuntimeError(f"The policy server stopped; see {out}/server.log")
                 time.sleep(0.5)
         command = [str(args.isaac_python), str(HERE / "dig_test_rooms.py"), "--envs", str(args.envs),
-                   "--raw-log", str(out / "raw"), "--depth-out", str(out / "depth"), "--ir-width", "640",
+                   "--bags", str(out / "bags"), "--depth-out", str(out / "depth"), "--ir-width", "640",
                    "--sand-seed", str(args.seed), "--expert", "99", "--episodes", str(args.episodes),
-                   "--raw-maps", "online" if maps else "offline"]
+                   "--bag-maps", "online" if maps else "offline"]
         started = time.monotonic()
         with open(out / "rooms.log", "w") as log:
             rooms = subprocess.Popen(command, cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT,
@@ -103,7 +103,7 @@ def run(args):
     print(f"{len(results)} of {args.envs * args.episodes} scenes in {(time.monotonic() - started) / 60:.0f} min, "
           f"mean {np.mean([r['container_ml'] for r in results.values()] or [0]):.0f} ml")
     if code or len(results) != args.envs * args.episodes:
-        sys.exit(f"The rooms ended with code {code}; see {out}/rooms.log and raw/env_*.log")
+        sys.exit(f"The rooms ended with code {code}; see {out}/rooms.log and bags/env_*.log")
 
 
 def main():

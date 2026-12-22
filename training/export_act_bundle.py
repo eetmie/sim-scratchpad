@@ -22,7 +22,7 @@ from pathlib import Path
 import av
 import numpy as np
 import torch
-from inputs import PREFIX, SIZES, STATE, policy_image
+from inputs import KEYS, SIZES, STATE, policy_image
 from policy_server import Policy
 
 sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
@@ -30,7 +30,7 @@ from heightmap_config import load_profile  # noqa: E402
 from ros2.map_contract import UNKNOWN_MM, height_image  # noqa: E402
 from ros2.sensors import AXES, COMMAND_SIGN, URDF_OFFSET  # noqa: E402
 
-CAMERAS = {"cabin": "cam2", "arm": "cam1"}  # the recorder's names
+CAMERAS = {name: KEYS[name] for name in ("cabin", "arm")}  # the recorder's names
 MAPS = {"heightmap": "front_mm"}  # the policy's name, the robot's array
 
 
@@ -38,16 +38,17 @@ class Graph(torch.nn.Module):
     def __init__(self, policy):
         super().__init__()
         self.model, self.names = policy.policy.model, policy.images
+        self.unit = 180 / np.pi if policy.native else 1.0  # the robot gives radians
         stats = {}
         for step in (*policy.before.steps, *policy.after.steps):
             stats.update(getattr(step, "_tensor_stats", None) or {})
-        for name in (*(PREFIX + n for n in self.names), "observation.state", "action"):
+        for name, key in (*policy.keys.items(), ("state", "observation.state"), ("action", "action")):
             for kind in ("mean", "std"):
-                value = stats[name][kind].detach().float().cpu()
-                self.register_buffer(f"{name.rsplit('.', 1)[-1]}_{kind}", value.reshape(3, 1, 1) if PREFIX in name else value)
+                value = stats[key][kind].detach().float().cpu()
+                self.register_buffer(f"{name}_{kind}", value.reshape(3, 1, 1) if name in policy.keys else value)
 
     def forward(self, state, *images):
-        batch = {"observation.state": (state - self.state_mean) / (self.state_std + 1e-8)}
+        batch = {"observation.state": (state * self.unit - self.state_mean) / (self.state_std + 1e-8)}
         batch["observation.images"] = [
             (image.expand(-1, 3, -1, -1) - getattr(self, f"{n}_mean")) / (getattr(self, f"{n}_std") + 1e-8)
             for n, image in zip(self.names, images)]
@@ -99,20 +100,21 @@ def main():
     args = parser.parse_args()
     policy = Policy(args.checkpoint)
     config = policy.policy.config
-    if config.direct_maps or not set(policy.images) <= set(CAMERAS) | set(MAPS):
+    if getattr(config, "direct_maps", False) or not set(policy.images) <= set(CAMERAS) | set(MAPS):
         parser.error(f"only camera and front map policies are supported, this one has {policy.images}")
     args.out.mkdir(parents=True)
 
     raw, angles = real_samples(args.recording, args.samples, policy.images, args.maps)
-    limit = load_profile()["height_color_limit_m"]  # as the sim rooms and raw_to_lerobot.py colour the maps
+    limit = load_profile()["height_color_limit_m"]  # as the sim rooms and bag_to_lerobot.py colour the maps
 
     def grey(name, image):
         return height_image(image, limit) if name in MAPS else image
 
-    offset, sign = np.array(URDF_OFFSET), np.array(COMMAND_SIGN)
+    # What the robot adds to its angles and multiplies the answer with; nothing for a policy in its own units.
+    offset, sign = (np.zeros(4), np.ones(4, int)) if policy.native else (np.array(URDF_OFFSET), np.array(COMMAND_SIGN))
     small = {n: np.stack([policy_image(n, grey(n, f))[0] for f in raw[n]]) for n in policy.images}
-    reference = np.stack([policy({n: grey(n, raw[n][i]) for n in policy.images}, angles[i] + offset)
-                          for i in range(len(angles))])
+    reference = np.stack([policy({n: grey(n, raw[n][i]) for n in policy.images}, np.rad2deg(angles[i]))
+                          for i in range(len(angles))])  # valve demands in the controller's signs
 
     torch.backends.mha.set_fastpath_enabled(False)
     graph = Graph(policy).eval()
@@ -126,7 +128,7 @@ def main():
                                    for i in range(len(state))])
 
     # Each step against its like: the GPU's and the CPU's convolutions already differ by about 0.002 of full stick.
-    errors = {"graph": float(np.abs(run("cuda") - reference).max())}
+    errors = {"graph": float(np.abs(run("cuda") * sign - reference).max())}
     on_cpu = run("cpu")
     path = args.out / "act.onnx"
     torch.onnx.export(graph, (state[:1], *(x[:1] for x in images)), str(path), dynamo=False, opset_version=17,
@@ -140,7 +142,7 @@ def main():
     if max(errors.values()) > 1e-4:
         raise SystemExit(f"the export differs from the policy: {errors}")
 
-    np.savez_compressed(args.out / "fixture.npz", angles_rad=angles, valves=np.clip(reference, -1, 1) * sign,
+    np.savez_compressed(args.out / "fixture.npz", angles_rad=angles, valves=np.clip(reference, -1, 1),
                         **{f"raw_{n}": raw[n] for n in policy.images}, **{f"small_{n}": small[n] for n in policy.images})
     weights = args.checkpoint / "model.safetensors"
     (args.out / "bundle.json").write_text(json.dumps({

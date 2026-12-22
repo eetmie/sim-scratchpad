@@ -1,6 +1,6 @@
 """Train one ACT variant with LeRobot's own training loop, on unpacked frames.
 
-    uv run python train.py cabin_arm --out ../logs/act/cabin_arm [--steps 100000] [any lerobot-train option]
+    uv run python train.py cabin_arm --dataset DIR --frames DIR --out ../logs/act/cabin_arm [--steps 100000] [any lerobot-train option]
 
 The last 10 % of the episodes are held out: "eval_loss" is the mean absolute error of the predicted actions on them, in
 standard deviations. Checkpoints are ordinary LeRobot ones; ``pretrained_model_ema`` has the averaged weights.
@@ -46,8 +46,8 @@ def main():
                                      allow_abbrev=False)
     parser.add_argument("variant", choices=VARIANTS)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--dataset", type=Path, default=Path("/data/datasets/sand_splat_01/lerobot"))
-    parser.add_argument("--frames", type=Path, default=Path(__file__).resolve().parents[1] / "logs/frames/sand_splat_01")
+    parser.add_argument("--dataset", type=Path, required=True, help="From bag_to_lerobot.py")
+    parser.add_argument("--frames", type=Path, required=True, help="Its frames, from unpack_frames.py or noisy_frames.py")
     parser.add_argument("--change-images", action="store_true", help="Random image changes, see image_changes.py")
     parser.add_argument("--repeat", type=Path, metavar="JSON",
                         help="{episode: times it is shown per epoch}, 0 leaves it out; the others once")
@@ -79,7 +79,7 @@ def main():
         lerobot_train.EpisodeAwareSampler = repeating_sampler(
             lerobot_train.EpisodeAwareSampler, {int(e): n for e, n in json.loads(args.repeat.read_text()).items()})
     options = {
-        "dataset.repo_id": "local/sand_splat_01", "dataset.root": args.dataset, "dataset.eval_split": HELD_OUT,
+        "dataset.repo_id": f"local/{args.dataset.resolve().parent.name}", "dataset.root": args.dataset, "dataset.eval_split": HELD_OUT,
         "policy.type": "act", "policy.push_to_hub": "false", "policy.device": "cuda",
         "policy.chunk_size": 50, "policy.n_action_steps": 15,
         "policy.optimizer_lr": 3e-5, "policy.optimizer_lr_backbone": 3e-5,

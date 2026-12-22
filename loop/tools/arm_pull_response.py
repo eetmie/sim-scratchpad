@@ -1,21 +1,23 @@
 """Arm-in (real valve +) command and arm speed with the teeth below -3 cm, sim test runs against a real drive.
 
     python loop/tools/arm_pull_response.py logs/loop/results/v3_cabin_arm/policy_clean [--real logs/loop/real_live/X.npz]
-Sim raw command valves are in the real machine's signs (ros2/sensors.py COMMAND_SIGN applied twice)."""
+Sim command valves are in the real machine's signs (ros2/sensors.py COMMAND_SIGN applied twice)."""
 import argparse, sys
 import numpy as np
 sys.path.insert(0, ".")
-from raw_log import read_records
+from pathlib import Path
+
+from bag_log import read_records, rooms
 
 BINS = [0.05, 0.15, 0.25, 0.35, 0.45, 0.6, 0.8, 1.01]
 
 
 def sim_rows(run):
     out = []
-    for room in range(4):
+    for recording in rooms(Path(run)):
         valves, tip, t0, ep = np.zeros(4), np.full(3, np.nan), None, None
         q, c, z = [], [], []
-        for kind, meta, arrays in read_records(f"{run}/raw/env_{room}/frames.raw", decode=False):
+        for kind, meta, arrays in read_records(recording, decode=False):
             if kind == "episode":
                 if q: out.append((np.array(q), np.array(c), np.array(z)))
                 q, c, z = [], [], []

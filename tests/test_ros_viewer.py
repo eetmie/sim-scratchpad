@@ -25,11 +25,11 @@ def test_map_payloads_keep_unknown_cells_and_ground_reference():
     assert len(grid_points(np.full((2, 2), np.nan), [0, 1], [0, 1], 0.5)) == 0
 
 
-def test_optional_depth_converts_scale_and_reverses_recorded_rotation():
+def test_optional_depth_converts_scale_and_keeps_the_recorded_rotation():
     sensor = {"rotation_deg": 180, "depth_scale_m": 0.0001}
     recorded = np.array([[1000, 2000], [0, 6000]], dtype=np.uint16)
     converted = depth_millimetres(recorded, sensor)
-    np.testing.assert_array_equal(converted, [[600, 0], [200, 100]])
+    np.testing.assert_array_equal(converted, [[100, 200], [0, 600]])
     assert converted.dtype == np.dtype("<u2") and converted.flags.c_contiguous
 
 
@@ -48,7 +48,8 @@ def test_cloud_follows_each_map_and_depth_payloads_follow_their_subscribers():
     bridge.profile = {
         "height_color_limit_m": 0.12,
         "surround": {"xy_m": [0, 1], "cell_m": 0.5},
-        "sensors": {"arm": {"rotation_deg": 0, "depth_scale_m": 0.001}},
+        "sensors": {"arm": {"rotation_deg": 0, "depth_scale_m": 0.001, "depth_intrinsics": dict(
+            width=2, height=2, fx=1, fy=1, ppx=0.5, ppy=0.5, coeffs=[0] * 5)}},
     }
     grid = np.array([[0, 5], [-32768, 10]], dtype=np.int16)
     arrays = dict(front_mm=grid, surround_mm=grid, surround_age_frames=grid, depth_arm_z16=np.ones_like(grid))
@@ -78,7 +79,7 @@ def test_the_sim_waits_for_its_subscribers_before_a_queue_can_overflow(monkeypat
     bridge.header, bridge.time, bridge.clock, bridge.event = Mock(), Mock(), Mock(), Mock()
     bridge.image, bridge.camera_info = Mock(), Mock()
     bridge.publishers = {key: Mock() for key in ("host_time", "host_steady", "joints", "ir_arm")}
-    bridge.last_stamp_ns, bridge.episode, bridge.unconfirmed = None, None, 0
+    bridge.last_stamp_ns, bridge.episode, bridge.unconfirmed, bridge.received_valves = None, None, 0, None
     arrays = {"capture_host_unix_ns": 1, "capture_host_monotonic_ns": 1}
     state = {"transforms": [], "joints": {}, "images": {"arm": (None, None)}}
     arm, waiting, longest = bridge.publishers["ir_arm"], 0, 0
@@ -247,7 +248,8 @@ def test_usd_snapshot_has_one_tf_parent_per_link_and_reconstructs_live_poses():
         np.testing.assert_allclose(world[link], expected, atol=1e-10)
     np.testing.assert_allclose(world["excavator_front_map"], front)
     np.testing.assert_allclose(world["excavator_surround_map"], surround)
-    np.testing.assert_allclose(world["arm_camera"], np.eye(4), atol=1e-10)
+    np.testing.assert_allclose(world["cabin_camera"], np.eye(4), atol=1e-10)
+    np.testing.assert_allclose(world["arm_camera"], np.diag([-1, -1, 1, 1]), atol=1e-10)  # turned with its pixels
     for name, camera in rig.items():
         pixels, intr = snapshot["images"][name]
         assert pixels is previews.images[name] and (intr["width"], intr["height"]) == (224, 168)
@@ -270,7 +272,7 @@ def test_live_ir_and_maps_share_acquisition_stamps_and_skip_missed_slots():
     mapping.capture_hz = 5
     mapping.robot_policy.policy = {"capture": {"ir_fps": 30}}
     ros.clock = FrameClock("wall", 5)
-    ros.count, ros.raw = 0, None
+    ros.count, ros.log = 0, None
     stream = LiveSensors(mapping, ros)
     try:
         # Two camera slots are missed halfway through the run.
@@ -292,6 +294,23 @@ def test_live_ir_and_maps_share_acquisition_stamps_and_skip_missed_slots():
     assert mapping.capture.call_count == 8
     assert all(c.kwargs == {"with_depth": False} for c in mapping.capture.call_args_list)
     assert mapping.record_robot_frame.call_count == 3
+
+
+def test_teleop_tells_with_every_exposure_what_the_valves_are_told():
+    from unittest.mock import Mock, patch
+
+    from ros2.sensors import COMMAND_TIMEOUT_S
+    from ros2.viewer_bridge import ViewerRosBridge
+
+    bridge = ViewerRosBridge.__new__(ViewerRosBridge)
+    bridge.types = {"Float32MultiArray": lambda data: Mock(data=data), "MultiArrayDimension": Mock()}
+    bridge.publishers = {"applied": Mock()}
+    with patch("ros2.viewer_bridge.time.monotonic", return_value=10.0):
+        bridge.receive_valves(Mock(data=[0.5, 0.25, -1.0, 0.125]))
+    for age, expected in ((0.0, [0.5, 0.25, -1.0, 0.125]), (COMMAND_TIMEOUT_S + 0.01, [0, 0, 0, 0])):
+        with patch("ros2.viewer_bridge.time.monotonic", return_value=10.0 + age):
+            bridge.publish_command(bridge.valves())
+        assert bridge.publishers["applied"].publish.call_args.args[0].data == expected
 
 
 def test_windowed_ros_valves_are_opt_in():

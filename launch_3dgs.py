@@ -52,17 +52,16 @@ def ros_arguments(parser):
         "--uncapped", action="store_true", help="Capture each ROS frame as soon as possible, preserving its data clock."
     )
     parser.add_argument(
-        "--raw-log", type=Path, metavar="DIR",
-        help="With --expert: record to DIR without ROS; raw_to_bag.py converts it to a bag. "
-             "Adding --ros does both, to compare the two bags.",
+        "--bags", type=Path, metavar="DIR",
+        help="With --expert: write one ROS 2 bag per episode to DIR, without running ROS. --ros also publishes live.",
     )
     parser.add_argument(
-        "--raw-maps", choices=("offline", "online"), default="offline",
-        help="offline: --raw-log stores depth and the converter runs FastDEM; online: map while recording.",
+        "--bag-maps", choices=("offline", "online"), default="offline",
+        help="offline: --bags stores depth and the converter runs FastDEM; online: map while recording.",
     )
     parser.add_argument(
-        "--raw-ir", choices=("av1", "raw"), default="av1",
-        help="av1: --raw-log stores the infrared images as video with the real robot's settings; raw: exact pixels.",
+        "--bag-ir", choices=("av1", "raw"), default="av1",
+        help="av1: --bags stores the infrared images as video of the real robot's quality; raw: exact pixels.",
     )
     parser.add_argument("--ros-teleop", action="store_true",
                         help="Receive gamepad valves over ROS even with the Isaac viewport open.")
@@ -89,8 +88,8 @@ def validate_ros_arguments(parser, args):
     if args.ros_teleop and not (args.ros and args.mode == "gamepad"):
         parser.error("--ros-teleop requires --ros and --mode gamepad")
     if args.expert is not None:
-        if not ((args.ros or args.raw_log) and args.mode == "gamepad") or args.ros_teleop or args.expert < 1:
-            parser.error("--expert CYCLES (at least 1) requires --ros or --raw-log, and --mode gamepad, "
+        if not ((args.ros or args.bags) and args.mode == "gamepad") or args.ros_teleop or args.expert < 1:
+            parser.error("--expert CYCLES (at least 1) requires --ros or --bags, and --mode gamepad, "
                          "without --ros-teleop")
         args.ros_time = "fixed"  # one camera frame of model time per rendered frame, however slow the render
         if args.sand_seed is None:  # every episode draws new sand; the seed makes the session repeatable
@@ -99,10 +98,10 @@ def validate_ros_arguments(parser, args):
             args.sand_seed = random.randrange(1 << 31)
     elif args.episodes is not None:
         parser.error("--episodes requires --expert")
-    if args.ros or args.raw_log:
+    if args.ros or args.bags:
         args.depth_maps = True
         if args.mapping != "robot":
-            parser.error("--ros and --raw-log require the robot mapping backend (FastDEM)")
+            parser.error("--ros and --bags require the robot mapping backend (FastDEM)")
     elif args.ros_cameras or args.ros_depth or args.ros_time != "auto" or args.uncapped or args.ros_args is not None:
         parser.error("--ros-cameras, --ros-depth, --ros-time, --ros-args and --uncapped require --ros")
     if any(not math.isfinite(v) or v < 0 for v in (args.ros_start_delay, args.ros_cloud_hz) if v is not None):
@@ -110,24 +109,24 @@ def validate_ros_arguments(parser, args):
 
 
 def start_ros(args, stage, depth_mapping, replay, app):
-    if not (args.ros or args.raw_log):
+    if not (args.ros or args.bags):
         return None
     from ros2.map_contract import FrameClock
     from ros2.viewer_scene import ViewerScene
 
     hz = depth_mapping.robot_policy.policy["capture"]["ir_fps"] if args.expert else depth_mapping.profile["map_hz"]
     clock = FrameClock(args.ros_time, hz, [f["timestamp_ns"] for f in replay] if replay else ())
-    raw = None
-    if args.raw_log:
-        from raw_log import RawLog, Tee
+    log = None
+    if args.bags:
+        from bag_log import BagLog, Tee
 
-        raw = RawLog(args.raw_log, depth_mapping.profile, clock_mode=clock.mode,
-                     maps="online" if args.ros else args.raw_maps, ir=args.raw_ir,
+        log = BagLog(args.bags, depth_mapping.profile, clock_mode=clock.mode,
+                     maps="online" if args.ros else args.bag_maps, ir=args.bag_ir,
                      setup={"dataset": args.dataset and str(args.dataset), "config": args.config and str(args.config),
                             "depth_divisor": args.depth_divisor, "ir_hz": hz, "seed": args.sand_seed})
-        logger.info("Raw recording to %s; maps %s", args.raw_log.resolve(), "offline" if raw.maps_offline else "online")
+        logger.info("Bags in %s; maps %s", args.bags.resolve(), "offline" if log.maps_offline else "online")
         if not args.ros:
-            return RosFrames(depth_mapping, ViewerScene(stage), raw, clock, headless=args.headless, raw=raw)
+            return RosFrames(depth_mapping, ViewerScene(stage), log, clock, headless=args.headless, log=log)
     from ros2.viewer_bridge import ViewerRosBridge
 
     import omni.kit.app
@@ -153,7 +152,8 @@ def start_ros(args, stage, depth_mapping, replay, app):
             bridge.clock(1_000_000_000)
             bridge.spin()
             app.update()
-        return RosFrames(depth_mapping, scene, Tee(bridge, raw) if raw else bridge, clock, headless=args.headless, raw=raw)
+        return RosFrames(depth_mapping, scene, Tee(bridge, log) if log else bridge, clock,
+                         headless=args.headless, log=log)
     except BaseException:
         bridge.close()
         raise
@@ -162,8 +162,8 @@ def start_ros(args, stage, depth_mapping, replay, app):
 class RosFrames:
     """Render on the Kit thread. One ordered worker can map and publish during the next render."""
 
-    def __init__(self, mapping, scene, bridge, clock, *, headless, raw=None):
-        self.mapping, self.scene, self.bridge, self.clock, self.raw = mapping, scene, bridge, clock, raw
+    def __init__(self, mapping, scene, bridge, clock, *, headless, log=None):
+        self.mapping, self.scene, self.bridge, self.clock, self.log = mapping, scene, bridge, clock, log
         self.pool = ThreadPoolExecutor(1, thread_name_prefix="ros-mapping") if headless else None
         self.pending = None
         self.count = 0
@@ -287,9 +287,9 @@ class LiveSensors:
             if frame is not None:
                 frame.timings["ros_exposure_ms"] = (time.monotonic() - start) * 1000
         if frame is not None:
-            if self.ros and self.ros.raw:
-                self.ros.raw.record_depth(frame, stamp, episode)
-                if self.ros.raw.maps_offline:
+            if self.ros and self.ros.log:
+                self.ros.log.record_depth(frame, stamp, episode)
+                if self.ros.log.maps_offline:
                     self.mapping.sample_count += 1
                     return
             self.mapping.map_robot(frame)
@@ -395,11 +395,11 @@ def parse_arguments(argv: list[str] | None = None):
         args.depth_maps = True
     if args.mode == "replay":
         args.replay = args.replay or DEMO_REPLAY
-    if args.raw_log is not None:  # from here on the same settings as the ROS collection it replaces
+    if args.bags is not None:  # from here on the same settings as the ROS collection it replaces
         if args.expert is None:
-            parser.error("--raw-log requires --expert")
+            parser.error("--bags requires --expert")
         args.ros_cameras = True
-    if args.mode == "gamepad" and (args.ros or args.raw_log) and args.ros_time == "auto":
+    if args.mode == "gamepad" and (args.ros or args.bags) and args.ros_time == "auto":
         args.ros_time = "wall"
     if args.nodynamics and args.mode != "gamepad":
         parser.error("--nodynamics applies to --mode gamepad")
@@ -410,7 +410,7 @@ def parse_arguments(argv: list[str] | None = None):
     if (args.sand_config or args.sand_seed is not None) and not args.mode:
         parser.error("--sand-config and --sand-seed require --mode")
     if args.depth_divisor is None:
-        live_view = (args.mode and not (args.ros or args.raw_log)) or (args.ros_cameras and args.ros_time == "wall")
+        live_view = (args.mode and not (args.ros or args.bags)) or (args.ros_cameras and args.ros_time == "wall")
         args.depth_divisor = (
             2
             if live_view
@@ -423,8 +423,8 @@ def parse_arguments(argv: list[str] | None = None):
     if args.ir_width < 16:
         parser.error("--ir-width must be at least 16")
     validate_ros_arguments(parser, args)
-    if args.frames < 0 or (args.headless and not args.frames and not (args.ros or args.raw_log)):
-        parser.error("Use --frames > 0, --ros or --raw-log for headless operation; --frames must not be negative")
+    if args.frames < 0 or (args.headless and not args.frames and not (args.ros or args.bags)):
+        parser.error("Use --frames > 0, --ros or --bags for headless operation; --frames must not be negative")
     return args
 
 

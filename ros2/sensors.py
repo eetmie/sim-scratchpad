@@ -1,7 +1,8 @@
 """Sensor definitions for ROS launch files, RTX lidar, and IR calibration tools.
 
 The real robot (kaivuriprokkis) publishes the same topics and frames; only the data source differs.
-Camera frames are depth (IR1) frames in optical convention: x right, y down, z forward.
+Camera frames are depth (IR1) frames in optical convention: x right, y down, z forward, of the pixels as published:
+the arm camera hangs upside down, its pixels are published turned by 180 degrees, and its frame is turned with them.
 """
 
 # Depth cameras: D435i, emitter off (passive stereo), 640 x 480, Z16 in mm, depth aligned to IR1.
@@ -45,10 +46,23 @@ def camera_frame(name):
     return f"{name}_camera"
 
 
+def ir_frame(name):
+    """The infrared image's own frame: the arm records IR2, 5 cm from its depth frame."""
+    return f"{name}_ir_optical"
+
+
 def camera_topic(name, leaf):
-    """leaf: image_raw (rgb8), depth/image_raw (16UC1 mm), depth/camera_info."""
+    """leaf: image_raw (mono8), camera_info, depth/image_raw (16UC1 mm), depth/camera_info; in bags also video
+    (CompressedVideo) and depth/z16 (16UC1 in the camera's own unit, depth_scale_m, which is finer than a mm)."""
     return f"/excavator/cameras/{name}/{leaf}"
 
+
+# Only in bags, std_msgs/String JSON: how the recording was made (settings, calibration, units), who or what drives from
+# here on, the machine pose of a depth pair in the robot mapper's own terms, and a row of the robot's own recorder.
+RECORDING_TOPIC = "/excavator/recording"
+DRIVER_TOPIC = "/excavator/driver"
+MAP_INPUT_TOPIC = "/excavator/maps/input"
+NATIVE_SAMPLE_TOPIC = "/excavator/native_sample"
 
 # Lidars. The RTX scan reader returns points in these frames, including self hits.
 # (name, parent URDF link, xyz m, quaternion xyzw): the USD prim poses in demo_env.usd.
@@ -62,6 +76,10 @@ LIDARS = [
 # [slew, lift, tilt, scoop], normalized valve demand in [-1, 1]; a stream older than 150 ms means stop.
 COMMAND_TOPIC = "/excavator/command"
 COMMAND_TIMEOUT_S = 0.15
+# Commands out: what the valves were told, same order and signs, published with every joint state. Bags hold this topic
+# and never COMMAND_TOPIC, so playing one cannot drive a machine that listens.
+APPLIED_COMMAND_TOPIC = "/excavator/applied_command"
+EPISODE_TOPIC = "/excavator/episode"  # std_msgs/String, JSON start and end events
 # Operator episode control: std_msgs/String "keep" (end the episode as a success) or "discard"; either starts the next.
 EPISODE_REQUEST_TOPIC = "/excavator/episode_request"
 COMMAND_JOINTS = ("revolute_carriage", "revolute_lift", "revolute_tilt", "revolute_tool")  # URDF names of AXES

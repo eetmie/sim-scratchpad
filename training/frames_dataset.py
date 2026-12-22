@@ -7,14 +7,14 @@ import numpy as np
 import pyarrow.parquet as pq
 import torch
 from image_changes import change_images
-from inputs import PREFIX, SIZES, STATE, policy_image, policy_state
+from inputs import KEYS, NAMES, PREFIX, SIZES, STATE, policy_image, policy_state
 
 
 def variant_metadata(meta, images):
     """Reduce LeRobotDatasetMetadata (in memory only) to one variant's inputs: its images and no slew."""
     features, stats = meta.info.features, meta.stats
     for key in [key for key in features if key.startswith(PREFIX)]:
-        name = key.removeprefix(PREFIX)
+        name = NAMES[key.removeprefix(PREFIX)]
         if name in images:
             features[key] = {**features[key], "shape": (*SIZES[name], 3)}
         else:
@@ -100,7 +100,7 @@ class FrameDataset(torch.utils.data.Dataset):
         images = {name: np.asarray(self.arrays[name][frame]) for name in self.images}
         if self.change:
             images = change_images(images, np.random.default_rng(int(torch.randint(2**62, ()))))
-        return {**{PREFIX + name: torch.from_numpy(policy_image(name, image)) for name, image in images.items()},
+        return {**{PREFIX + KEYS[name]: torch.from_numpy(policy_image(name, image)) for name, image in images.items()},
                 "observation.state": torch.from_numpy(self.state[frame].copy()),
                 "action": torch.from_numpy(self.action[np.minimum(steps, self.end[frame] - 1)]),
                 "action_is_pad": torch.from_numpy(padded)}

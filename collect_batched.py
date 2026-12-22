@@ -1,17 +1,17 @@
 """Scripted collection in several rooms at once: one Isaac Sim process renders, light worker processes do the rest.
 
-    uv run --no-sync python collect_batched.py --envs 8 --raw-log DIR --depth-out DIR2 --expert 10 --episodes 20 \
+    uv run --no-sync python collect_batched.py --envs 8 --bags DIR --depth-out DIR2 --expert 10 --episodes 20 \
         --ir-width 640 --no-splat
 
 Every option except ``--envs``, ``--in-flight`` and ``--grace-ms`` belongs to launch_3dgs.py. Each worker runs
-``launch_3dgs.main`` unchanged on its own USD stage (motion, sand, expert, raw log), without Isaac Sim: a stand-in for
+``launch_3dgs.main`` unchanged on its own USD stage (motion, sand, expert, bags), without Isaac Sim: a stand-in for
 Replicator sends what changed on that stage to the renderer. The renderer keeps one copy of the room per worker,
 applies the changes, draws all rooms as tiles of one image per camera and hands each worker its tiles.
 
 Worker K writes to DIR/env_K and DIR2/env_K and uses the sand seed plus K.
 
-The data clock counts model time, so waiting for the renderer never changes a recording. Images reach the raw log
-later than the poses they belong to: RecordWriter's records go through a queue that keeps their order.
+The data clock counts model time, so waiting for the renderer never changes a recording. Images arrive later than the
+poses they belong to: the records for the bags go through a queue that keeps their order.
 
 Only attribute values are mirrored after the first frame. New prims, relationships and metadata such as ``active``
 must be authored before it.
@@ -77,7 +77,7 @@ class Frame:
 
 
 class Later:
-    """An image that is still being rendered; the raw log's writer waits for it."""
+    """An image that is still being rendered; the bag's writer waits for it."""
 
     def __init__(self, frame, path, link):
         self.frame, self.path, self.link = frame, path, link
@@ -269,12 +269,12 @@ class Link:
 
 
 class QueuedWriter:
-    """RecordWriter whose arrays may still be rendering; records keep their order and the queue is short."""
+    """EpisodeBags whose arrays may still be rendering; records keep their order and the queue is short."""
 
     def __init__(self, writer):
         self.writer, self.error = writer, None
         self.records = queue.Queue(maxsize=16)
-        self.thread = threading.Thread(target=self._run, daemon=True, name="raw-log")
+        self.thread = threading.Thread(target=self._run, daemon=True, name="bags")
         self.thread.start()
 
     def _run(self):
@@ -287,7 +287,7 @@ class QueuedWriter:
 
     def write(self, kind, meta, arrays=()):
         if self.error is not None:
-            raise RuntimeError("Writing the raw log failed") from self.error
+            raise RuntimeError("Writing the bag failed") from self.error
         self.records.put((kind, meta, dict(arrays)))
 
     def close(self):
@@ -295,17 +295,17 @@ class QueuedWriter:
         self.thread.join()
         self.writer.close()
         if self.error is not None:
-            raise RuntimeError("Writing the raw log failed") from self.error
+            raise RuntimeError("Writing the bag failed") from self.error
 
 
 def stand_in(link):
     """Install ``link`` where launch_3dgs, DepthMapping and IRViews look for Isaac Sim."""
     import types
 
+    import bag_log
     import depth_mapping
     import ir_views
     import launch_3dgs
-    import raw_log
     import scene_sand
     from camera_calibration.capture import ir_image
 
@@ -370,8 +370,8 @@ def stand_in(link):
         return reset(sand, *args, **options)
 
     scene_sand.SandController.reset = new_scene
-    plain = raw_log.RecordWriter
-    raw_log.RecordWriter = lambda *args, **options: QueuedWriter(plain(*args, **options))
+    plain = bag_log.EpisodeBags
+    bag_log.EpisodeBags = lambda *args, **options: QueuedWriter(plain(*args, **options))
     return launch_3dgs
 
 
@@ -618,7 +618,7 @@ def main():
     parser.add_argument("--in-flight", type=int, default=2, help="Frames a worker may be ahead of its images.")
     parser.add_argument("--grace-ms", type=float, default=10.0,
                         help="Wait this long for the slower rooms once half of them are ready.")
-    parser.add_argument("--raw-log", type=Path, required=True)
+    parser.add_argument("--bags", type=Path, required=True)
     parser.add_argument("--depth-out", type=Path, required=True)
     parser.add_argument("--sand-seed", type=int)
     args, rest = parser.parse_known_args()
@@ -626,17 +626,17 @@ def main():
         parser.error("--envs and --in-flight must be at least 1, --grace-ms not negative")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     seed = int.from_bytes(os.urandom(3)) if args.sand_seed is None else args.sand_seed
-    args.raw_log.mkdir(parents=True, exist_ok=True)
+    args.bags.mkdir(parents=True, exist_ok=True)
     for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
         os.environ[name] = "1"  # for the workers: one core each
     spawn = multiprocessing.get_context("spawn")
     rooms = []
     for index in range(args.envs):
         ours, theirs = spawn.Pipe()
-        argv = ["--mode", "gamepad", "--headless", "--raw-log", str(args.raw_log / f"env_{index}"),
+        argv = ["--mode", "gamepad", "--headless", "--bags", str(args.bags / f"env_{index}"),
                 "--depth-out", str(args.depth_out / f"env_{index}"), "--sand-seed", str(seed + index), *rest]
         process = spawn.Process(target=worker, args=(index, theirs, args.in_flight,
-                                                     str(args.raw_log / f"env_{index}.log"), argv))
+                                                     str(args.bags / f"env_{index}.log"), argv))
         process.start()
         theirs.close()
         rooms.append(Room(index, process, ours))
@@ -650,7 +650,7 @@ def main():
             try:
                 room.receive_stage()
             except EOFError:
-                raise RuntimeError(f"Worker {room.index} did not start; see {args.raw_log}/env_{room.index}.log") from None
+                raise RuntimeError(f"Worker {room.index} did not start; see {args.bags}/env_{room.index}.log") from None
         logger.info("%d workers ready; starting the renderer", len(rooms))
         from launch_3dgs import create_app
 
@@ -673,7 +673,7 @@ def main():
                 room.process.join()
             if room.process.exitcode:
                 logger.error("Worker %d failed (%s); see %s/env_%d.log", room.index, room.process.exitcode,
-                             args.raw_log, room.index)
+                             args.bags, room.index)
                 code = 1
             for memory, _ in room.memory:
                 memory.unlink()

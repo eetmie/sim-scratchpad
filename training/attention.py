@@ -22,7 +22,7 @@ import torch
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
-from inputs import PREFIX, policy_image  # noqa: E402
+from inputs import NAMES, policy_image  # noqa: E402
 from policy_server import Policy  # noqa: E402
 
 CELL = 32  # ResNet-18's stride
@@ -48,7 +48,7 @@ class Looker(Policy):
         weights = self.weights[0, :self.steps].mean(0).float().cpu().numpy()
         attention, effect, start = {}, {}, 2  # latent and state come first
         for name in self.images:
-            height, width = batch[PREFIX + name].shape[-2:]
+            height, width = batch[self.keys[name]].shape[-2:]
             rows, columns = height // CELL + (height % CELL > 0), width // CELL
             attention[name] = weights[start:start + rows * columns].reshape(rows, columns)
             start += rows * columns
@@ -63,11 +63,11 @@ class Looker(Policy):
                 area = np.s_[max(0, y * CELL - CELL // 2):(y + 1) * CELL + CELL // 2,
                              max(0, x * CELL - CELL // 2):(x + 1) * CELL + CELL // 2]
                 covered[cell][area] = smooth[area]
-            tiles = self.before({PREFIX + name: torch.from_numpy(covered).float()[:, None].expand(-1, 3, -1, -1) / 255,
-                                 "observation.state": torch.zeros(len(covered), 3)})[PREFIX + name]
+            tiles = self.before({self.keys[name]: torch.from_numpy(covered).float()[:, None].expand(-1, 3, -1, -1) / 255,
+                                 "observation.state": torch.zeros(len(covered), 3)})[self.keys[name]]
             many = {key: value.expand(len(covered), *value.shape[1:]) for key, value in batch.items()
                     if key.startswith("observation.")}
-            many[PREFIX + name] = tiles
+            many[self.keys[name]] = tiles
             changed = self.policy.predict_action_chunk(many)[:, :self.steps]
             effect[name] = (changed - plain).abs().mean((1, 2)).float().cpu().numpy().reshape(rows, columns)
         return attention, effect, others
@@ -87,13 +87,13 @@ def dataset_frames(frames, dataset, episodes, every):
 
 
 def raw_frames(raw, number, every):
-    from raw_to_lerobot import read_episodes
+    from bag_to_lerobot import read_episodes
+    from robot_dataset import IMAGES
 
     for frames, info in read_episodes(raw):
         for count, (_, images, state, _) in enumerate(frames):
             if info["episode"] == number and count % every == 0:
-                yield {"cabin": images["ir_cabin"], "arm": images["ir_arm"], "heightmap": images["front_mm"],
-                       "surround": images["surround_mm"]}, state
+                yield {NAMES[view]: images[key] for view, key in IMAGES.items()}, state
         if info["episode"] == number:
             return
 
@@ -141,7 +141,7 @@ def main():
     parser.add_argument("--summary", type=int, metavar="FRAMES", help="Average over this many held-out dataset frames")
     parser.add_argument("--every", type=int, default=5, help="Use every n-th frame of a clip")
     parser.add_argument("--steps", type=int, default=15, help="Actions of the chunk to explain")
-    parser.add_argument("--dataset", type=Path, default=Path("/data/datasets/sand_splat_01/lerobot"))
+    parser.add_argument("--dataset", type=Path)
     parser.add_argument("--frames", type=Path, default=HERE.parent / "logs/frames/sand_splat_01")
     args = parser.parse_args()
     checkpoint = args.checkpoint.resolve()

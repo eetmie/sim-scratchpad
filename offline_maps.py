@@ -1,4 +1,4 @@
-"""Rebuild the robot's height maps from the depth in a --raw-log recording."""
+"""Rebuild the robot's height maps from the depth in a recording (bag_log.py)."""
 
 import numpy as np
 

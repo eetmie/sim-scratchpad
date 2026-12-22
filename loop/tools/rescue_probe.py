@@ -6,8 +6,8 @@
 seen:  the commands on the first frames of the loaded rescues in the training data (episodes shown more than once in
        REPEATS, takeover_repeats.py), beside the expert's.
 stuck: the commands on the frames of a stall in a test run (stall_poses.py lists them). Diagnosis only, never training.
-Commands are the mean of the 15 executed steps, in the dataset's signs. "Curls shut": scoop > 0.3 and no longer
-pulling the arm in (tilt > -0.2), which is what the expert's rescue does.
+Commands are the mean of the 15 executed steps, in the controller's signs. "Curls shut": scoop > 0.3 and no longer
+pulling the arm in (tilt < 0.2), which is what the expert's rescue does.
 """
 
 import json
@@ -26,7 +26,7 @@ STEPS, FIRST_FRAMES = 15, (0, 3, 6, 9, 12)
 
 def line(name, commands):
     commands = np.array(commands)
-    curls = np.mean((commands[:, 3] > 0.3) & (commands[:, 2] > -0.2))
+    curls = np.mean((commands[:, 3] > 0.3) & (commands[:, 2] < 0.2))
     values = "  ".join(f"{joint} {value:+.2f}" for joint, value in zip(("slew", "lift", "tilt", "scoop"), commands.mean(0)))
     print(f"{name:20s} {len(commands):4d} frames  {values}  curls shut in {curls:.0%}", flush=True)
 
@@ -54,10 +54,11 @@ def seen(dataset, frames, repeats, *checkpoints):
 
 def stuck(run, room, episode, start, end, *checkpoints):
     from attention import raw_frames
+    from bag_log import rooms
 
     policies = {Path(checkpoint).parents[2].name: Policy(checkpoint) for checkpoint in checkpoints}
     commands = {name: [] for name in policies}
-    for second, (images, joints) in enumerate(raw_frames(f"{run}/raw/env_{room}", int(episode), 30)):
+    for second, (images, joints) in enumerate(raw_frames(rooms(Path(run))[0].with_name(f"env_{room}"), int(episode), 30)):
         if float(start) + 1 <= second < float(end) - 1:
             for name, policy in policies.items():
                 commands[name].append(policy(images, joints)[:STEPS].mean(0))

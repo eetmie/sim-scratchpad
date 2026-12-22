@@ -33,7 +33,7 @@
       ]
     },
     "action": {
-      "topic": "/excavator/command",
+      "topic": "/excavator/applied_command",
       "names": [
         "slew",
         "lift",
