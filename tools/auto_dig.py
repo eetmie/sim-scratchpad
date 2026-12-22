@@ -82,7 +82,8 @@ def trial(stage, *, seed=None, config=None, device=None, on_frame=None, backend=
         sand.close()
 
 
-def expert_session(stage, *, seed=None, minutes=3.0, cycles=10, config=None, on_frame=None, variety=None):
+def expert_session(stage, *, seed=None, minutes=3.0, cycles=10, config=None, on_frame=None, variety=None,
+                   backend="pbd"):
     """Run DigExpert episodes as launch_3dgs --expert does, without ROS, for ``minutes`` of model time."""
     from collections import deque
 
@@ -92,7 +93,7 @@ def expert_session(stage, *, seed=None, minutes=3.0, cycles=10, config=None, on_
     from scene_sand import BUCKET_PATH, SandController
 
     seed = int(np.random.default_rng().integers(1 << 31)) if seed is None else seed
-    sand = SandController(stage, gamepad=True, seed=seed, **({"config": config} if config else {}))
+    sand = SandController(stage, gamepad=True, seed=seed, backend=backend, **({"config": config} if config else {}))
     try:
         rig, threaded, _ = create_motion(parse_arguments(["--mode", "gamepad", "--headless", "--frames", "1"]), stage,
                                          lambda: (None, False), None, sand)
@@ -128,13 +129,17 @@ def expert_session(stage, *, seed=None, minutes=3.0, cycles=10, config=None, on_
         sand.close()
 
 
-def record(path, seed, config, size=(960, 720), *, minutes=None, cycles=10, speed=10, variety=None):
-    """Render one trial, or ``minutes`` of expert episodes at ``speed`` times real time, into an MP4."""
+def record(path, seed, config, size=(960, 720), *, minutes=None, cycles=10, speed=10, variety=None, backend="pbd",
+           infrared=False):
+    """Render one trial, or ``minutes`` of expert episodes at ``speed`` times real time, into an MP4.
+
+    ``infrared`` puts the arm and cabin cameras' infrared pictures beside the overview.
+    """
     import cv2
 
     from launch_3dgs import create_app
 
-    app = create_app(True)
+    app = create_app(True, synchronized_cameras=True)
     try:
         import omni.replicator.core as rep
         import omni.usd
@@ -154,10 +159,16 @@ def record(path, seed, config, size=(960, 720), *, minutes=None, cycles=10, spee
         product = rep.create.render_product("/AutoDigCamera", size, force_new=True)
         color = rep.annotators.get("LdrColor", device="cpu")
         color.attach(product.path)
+        views = None
+        if infrared:
+            from ir_views import IRViews
+
+            views = IRViews(stage, 640)
+        side = size[1] // 2 * 4 // 3 if infrared else 0  # two 4:3 pictures over each other
         path.parent.mkdir(parents=True, exist_ok=True)
         # The environment's OpenCV has no MP4 encoder; pipe raw frames to the system ffmpeg.
         writer = subprocess.Popen(
-            ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{size[0]}x{size[1]}",
+            ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{size[0] + side}x{size[1]}",
              "-r", str(1 / (2 * FRAME_TICKS * 0.01) if minutes is None else 30), "-i", "-",
              "-pix_fmt", "yuv420p", str(path)],
             stdin=subprocess.PIPE)
@@ -173,21 +184,25 @@ def record(path, seed, config, size=(960, 720), *, minutes=None, cycles=10, spee
             for _ in range(200):  # the first frames arrive before the host buffer exists
                 rep.orchestrator.step(rt_subframes=2, delta_time=0.0, pause_timeline=False)
                 image = np.asarray(color.get_data())
-                if image.shape == (size[1], size[0], 4):
+                if image.shape == (size[1], size[0], 4) and (views is None or views.read()):
                     break
             else:
                 raise RuntimeError("The video camera did not render")
             bgr = cv2.cvtColor(image, cv2.COLOR_RGBA2BGR)
             label = f"{phase}  {motion.steps * 0.01:5.1f} s" + ("" if minutes is None else f"  ({speed}x)")
             cv2.putText(bgr, label, (16, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
+            if views is not None:
+                small = [cv2.resize(views.images[name], (side, size[1] // 2), interpolation=cv2.INTER_AREA)
+                         for name in ("arm", "cabin")]
+                bgr = np.hstack((bgr, cv2.cvtColor(np.vstack(small), cv2.COLOR_GRAY2BGR)))
             writer.stdin.write(bgr.tobytes())
 
         try:
             if minutes is None:
-                report = trial(stage, seed=seed, config=config, on_frame=on_frame)
+                report = trial(stage, seed=seed, config=config, on_frame=on_frame, backend=backend)
             else:
-                report = {"episodes": expert_session(stage, seed=seed, minutes=minutes, cycles=cycles, config=config, variety=variety,
-                                                     on_frame=on_frame)}
+                report = {"episodes": expert_session(stage, seed=seed, minutes=minutes, cycles=cycles, config=config,
+                                                     variety=variety, on_frame=on_frame, backend=backend)}
         finally:
             writer.stdin.close()
             if writer.wait():
@@ -211,16 +226,17 @@ def main():
     parser.add_argument("--trials", type=int, default=1, help="Seeds seed, seed+1, ... each on a fresh bed.")
     parser.add_argument("--out", type=Path, help="Append one JSON line per trial.")
     parser.add_argument("--device", help="Warp soil device, e.g. cpu or cuda:0.")
-    parser.add_argument("--soil-backend", choices=("pbd", "mpm"), default="pbd")
+    parser.add_argument("--soil-backend", choices=("pbd", "mpm", "mpm-explicit"), default="pbd")
     parser.add_argument("--expert-minutes", type=float,
                         help="Run the dig-carry-pour expert over random episodes for this much model time; "
                              "with --video, render it at 10x.")
     parser.add_argument("--cycles", type=int, default=10, help="Expert dig cycles per episode.")
+    parser.add_argument("--ir", action="store_true", help="With --video: the arm and cabin infrared pictures beside it.")
     parser.add_argument("--variety", type=json.loads, help="DigExpert.vary settings for the expert video, as JSON")
     args = parser.parse_args()
     if args.video:
         record(args.video, args.seed, args.sand_config, minutes=args.expert_minutes, cycles=args.cycles,
-               variety=args.variety)
+               variety=args.variety, backend=args.soil_backend, infrared=args.ir)
     elif args.expert_minutes:
         from pxr import Usd
 
@@ -229,7 +245,7 @@ def main():
             stage.Load(path)
         stage.SetEditTarget(stage.GetSessionLayer())
         reports = expert_session(stage, seed=args.seed, minutes=args.expert_minutes, cycles=args.cycles,
-                                 config=args.sand_config)
+                                 config=args.sand_config, variety=args.variety, backend=args.soil_backend)
         if args.out:
             args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_text("".join(json.dumps(report) + "\n" for report in reports))

@@ -131,18 +131,20 @@ LATE_START = ("swing",)
 EARLY_ANY, GENTLE_LOWER = ("reach",), 0.36
 # A move never starts early when its first strokes would take the flow of strokes still running: an approach lowering
 # the boom while the reach still pulled the arm out finished the reach in the sand, 3 cm under the planned cut.
-# The learned valve models out of the sand (loop/tools/valve_bench.py steps): joint speed [deg/s] at these openings,
-# per joint and command sign, and the delay from valve to joint [s] (the slew also coasts for a while after it shuts).
+# The released valve models (model_booms, model_slew) out of the sand (loop/tools/valve_bench.py steps): joint speed
+# [deg/s] at these openings, per joint and command sign, and the delay from valve to joint [s]. The slew also coasts 3
+# to 4 degrees after its valve shuts: braked for 0.2 s it ended 2 degrees off the pour, and everything waited while it
+# corrected; at 0.28 s it ends within 0.9.
 OPENINGS = (0.0, 0.1, 0.2, 0.25, 0.3, 0.33, 0.36, 0.4, 0.5, 0.6, 0.7, 0.85, 1.0)
-SPEEDS = (((0, 7.1, 13.5, 16.1, 18.4, 19.6, 20.7, 22.0, 24.8, 26.8, 28.4, 30.0, 30.9),
-           (0, 6.5, 11.9, 14.2, 16.4, 17.5, 18.7, 20.0, 23.0, 25.3, 27.1, 28.9, 30.0)),
-          ((0, 0, 0.1, 1.2, 3.2, 5.5, 8.2, 10.7, 15.4, 16.0, 16.4, 16.8, 17.0),
-           (0, 0.1, 2.8, 6.2, 8.6, 9.1, 9.4, 9.6, 9.9, 10.0, 10.2, 10.2, 10.3)),
-          ((0, 0, 0, 0, 0.4, 2.3, 6.2, 9.9, 19.3, 21.6, 22.2, 22.2, 22.2),
-           (0, 0.1, 2.0, 4.9, 8.1, 9.9, 11.7, 14.6, 19.3, 22.8, 23.2, 24.2, 24.2)),
-          ((0, 0, 0, 0, 1.6, 5.1, 15.9, 29.9, 38.9, 41.1, 42.6, 44.0, 44.0),
-           (0, 0, 0.4, 0.8, 5.0, 8.9, 14.8, 19.5, 28.3, 35.4, 39.3, 39.3, 39.3)))
-LAG = (0.2, 0.1, 0.1, 0.1)
+SPEEDS = (((0, 11.7, 15.4, 16.5, 17.6, 18.3, 18.9, 19.8, 21.9, 24, 26.1, 29.1, 31.9),
+           (0, 5.8, 14.3, 15.6, 16.6, 17.3, 17.9, 18.8, 21, 23.2, 25.4, 28.7, 31.9)),
+          ((0, 0, 0.1, 1.3, 2.8, 6.7, 9.2, 11.6, 15.2, 16.1, 16.3, 16.4, 16.4),
+           (0, 0.2, 3.6, 6.9, 8.6, 9.2, 9.5, 9.8, 10.1, 10.1, 10.2, 10.2, 10.3)),
+          ((0, 0, 0.4, 0.6, 1.1, 3.1, 5.9, 9.3, 19.2, 22, 22.9, 22.9, 22.9),
+           (0, 0.1, 3.1, 5.9, 8.9, 10.6, 12.3, 14.5, 19.1, 22.2, 23.8, 24.5, 24.5)),
+          ((0, 0, 0, 0.4, 1.5, 3.1, 13.8, 31.4, 40.5, 42.2, 45.1, 45.1, 45.1),
+           (0, 0, 1, 2.8, 7.1, 11.2, 15.3, 19.9, 27, 30.9, 33.4, 35.3, 36.1)))
+LAG = (0.28, 0.1, 0.1, 0.1)
 # The bucket curls out of the sand with the boom raising this much [m of teeth height], in the same move.
 CURL_RISE = 0.04
 
@@ -989,6 +991,8 @@ class DigExpert:
         """Sand resting in the container plus grains above its floor footprint [ml]."""
         _, top, low, high = container_top(self.stage)
         soil = self.sand.soil
+        if self.sand.backend != "pbd":
+            return 1e6 * soil.volume_inside((*low[:2], -np.inf), (*high[:2], top + 0.05))
         inside = ((soil.cx > low[0] + 0.01) & (soil.cx < high[0] - 0.01)
                   & (soil.cy > low[1] + 0.01) & (soil.cy < high[1] - 0.01))
         bed = np.sum((soil.height - soil.base)[inside], dtype=np.float64) * soil.cfg.cell**2
