@@ -7,7 +7,6 @@ Only the main thread touches USD or Kit input. The worker owns model history.
 
 import importlib.util
 import json
-import sys
 import threading
 import time
 from collections import deque
@@ -22,7 +21,9 @@ ROOT = Path(__file__).resolve().parent
 ARM_JOINTS = ("revolute_lift", "revolute_tilt", "revolute_tool")
 SLEW = "revolute_carriage"
 JOINTS = (SLEW, *ARM_JOINTS)
-ARM_MODEL = "actuator_pivot"
+# Folders of the learned valve models in the actuator checkout: the released ones, else those of its older branches.
+ARM_MODELS = ("model_booms", "actuator_pivot")
+SLEW_MODELS = ("model_slew", "slew")
 DT = 0.01
 # Slew, boom, arm and bucket stall torques [N·m] as (negative, positive) joint direction: (slew, slew),
 # (lower, lift), (push, pull), (dump, curl). Rounded from pull-scale readings on the real machine at 20-25 bar:
@@ -41,52 +42,72 @@ def load_source(path, name):
     return module
 
 
+class EndStopGuard:
+    """Hold a joint at the end stop its own valve pushes into; closing or reversing the valve frees it at once.
+
+    The learned models never saw the machine held against a stop and would bounce off it.
+    """
+
+    def __init__(self, limits, threshold=0.05):
+        self.limits = np.asarray(limits)  # [joints, 2] in rad
+        self.threshold = threshold  # valve opening that counts as pushing
+        self.reset()
+
+    def reset(self):
+        self.latched = np.zeros(len(self.limits))
+
+    def apply(self, position, velocity, command):
+        pushing = np.where(np.abs(command) > self.threshold, np.sign(command), 0)
+        self.latched[self.latched != pushing] = 0
+        self._latch(pushing, position - 1e-6, position + 1e-6)
+        held = np.where(self.latched != 0, 0.0, velocity)
+        # The step that reaches the stop still goes through; the joint is held from the next one on.
+        proposed = position + held * DT
+        self._latch(pushing, proposed, proposed)
+        return held
+
+    def _latch(self, pushing, lowest, highest):
+        at_stop = ((pushing < 0) & (lowest <= self.limits[:, 0])) | ((pushing > 0) & (highest >= self.limits[:, 1]))
+        self.latched[at_stop] = pushing[at_stop]
+
+
 class HydraulicSoilGate:
-    """Run the actuator checkout's pressure-limited flow law on the CPU control thread."""
+    """Slow each joint under load as its valve does: the oil flow falls with the root of the pressure that is left.
 
-    def __init__(self, repo, feedback, stall_nm, *, load_gain=1.0):
-        import torch
+    A load that opposes the motion, as a share ``rho`` of the joint's stall torque in that direction, leaves
+    ``sqrt(1 - rho)`` of the free speed. The learned models never see the load and keep their free-motion history.
+    """
 
+    LAG = 0.03  # [s] over which a joint gets its speed back after a load; a rising load slows it at once
+    SMOOTH = 0.02  # [rad/s] below this the direction of motion fades out
+
+    def __init__(self, feedback, stall_nm, *, load_gain=1.0):
         if not np.isfinite(load_gain) or load_gain < 0:
             raise ValueError("load_gain must be finite and nonnegative")
-        self.load_gain = load_gain
-        repo = actuator_checkout(repo)
-        sys.path.insert(0, str(repo))
-        try:
-            from hydraulic_controller import core
-
-            if Path(core.__file__).resolve().parent.parent != repo:
-                raise RuntimeError(f"A different hydraulic_controller is already loaded from {core.__file__}")
-            # The gate takes three joints a row: boom, arm, bucket, then slew with two unused columns.
-            self.gate = core.LoadGate(2, "cpu")
-        except (ModuleNotFoundError, AttributeError) as error:
-            raise RuntimeError(f"Soil loading needs the actuator load-gate branch in {repo}. "
-                               "Use --no-soil-load to run the free-motion comparison.") from error
-        finally:
-            sys.path.remove(str(repo))
         # One value per joint means the same in both directions.
-        stall = torch.tensor(stall_nm, dtype=torch.float32).reshape(4, -1).expand(4, 2)
-        self.gate.stall[0], self.gate.stall[1, 0] = stall[1:], stall[0]
+        self.stall = np.broadcast_to(np.asarray(stall_nm, dtype=float).reshape(4, -1), (4, 2)).copy()
+        if not (self.stall > 0).all():
+            raise ValueError("Stall torques must be positive")
+        self.load_gain = load_gain
         self.feedback = feedback
+        self.rho = np.zeros(4)
         self.slowed_ticks = 0
         self.min_speed_factor = np.ones(4)
         self.peak_abs_solver_torque_nm = np.zeros(4)
         self.peak_abs_torque_nm = np.zeros(4)
 
     def reset(self):
-        self.gate.reset(slice(None))
+        self.rho[:] = 0
 
     def apply(self, position, free_velocity):
-        import torch
-
         solver_torque = self.feedback.torques(position)
         torque = self.load_gain * solver_torque
-        load, velocity = torch.zeros(2, 3), torch.zeros(2, 3)
-        for rows, values in ((load, torque), (velocity, free_velocity)):
-            values = torch.as_tensor(values, dtype=torch.float32)
-            rows[0], rows[1, 0] = values[1:], values[0]
-        gated = self.gate(load, velocity, DT).numpy()
-        factor = np.maximum(np.append(gated[1, 0], gated[0]), self.feedback.min_speed)
+        if not np.isfinite(torque).all():
+            raise FloatingPointError(f"Non-finite soil load on the joints: {torque}")
+        stall = np.where(free_velocity > 0, self.stall[:, 1], self.stall[:, 0])
+        target = np.clip(-torque * np.tanh(free_velocity / self.SMOOTH) / stall, 0, 1)
+        self.rho = np.maximum(target, self.rho + DT / (self.LAG + DT) * (target - self.rho))
+        factor = np.maximum(np.sqrt(1 - self.rho), self.feedback.min_speed)
         self.peak_abs_solver_torque_nm = np.maximum(self.peak_abs_solver_torque_nm, np.abs(solver_torque))
         self.peak_abs_torque_nm = np.maximum(self.peak_abs_torque_nm, np.abs(torque))
         self.min_speed_factor = np.minimum(self.min_speed_factor, factor)
@@ -95,7 +116,7 @@ class HydraulicSoilGate:
 
     def report(self):
         return {
-            "stall_nm": [self.gate.stall[1, 0].tolist(), *self.gate.stall[0].tolist()],
+            "stall_nm": self.stall.tolist(),
             "load_gain": self.load_gain,
             "peak_abs_solver_torque_nm": self.peak_abs_solver_torque_nm.tolist(),
             "peak_abs_torque_nm": self.peak_abs_torque_nm.tolist(),
@@ -126,8 +147,9 @@ class HydraulicMotion:
             torch.set_num_threads(1)
             net = load_source(repo / "actuators/hydraulic_actuator.py", "viewer_hydraulic_net").HydraulicActuatorNet
 
-            def model(directory, positions, commands, joints):
-                path = repo / "models" / directory
+            def model(directories, positions, commands, joints):
+                paths = [repo / "models" / name for name in directories]
+                path = next((path for path in paths if path.is_dir()), paths[0])
                 meta = json.loads((path / "model_meta.json").read_text())
                 if (
                     meta["q_cols"] != positions
@@ -138,14 +160,13 @@ class HydraulicMotion:
                 return net(path, device="cpu", sim_dt=DT)
 
             self.arm_model = model(
-                ARM_MODEL,
+                ARM_MODELS,
                 ["joint_pos_boom", "joint_pos_arm", "joint_pos_bucket", "carriage_pitch"],
                 ["combined_cmd_lift", "combined_cmd_tilt", "combined_cmd_scoop"],
                 [*ARM_JOINTS, "revolute_carriage_pitch"],
             )
-            self.slew_model = model("slew", ["joint_pos_slew"], ["combined_cmd_rotate"], [SLEW])
-            guard = load_source(repo / "endstop_guard.py", "viewer_endstop_guard").EndStopGuard
-            self.guard = guard(self.limits[1:4], DT)
+            self.slew_model = model(SLEW_MODELS, ["joint_pos_slew"], ["combined_cmd_rotate"], [SLEW])
+            self.guard = EndStopGuard(self.limits[1:4])
         self.reset()
 
     def reset(self):

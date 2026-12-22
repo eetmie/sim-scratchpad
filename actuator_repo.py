@@ -4,8 +4,8 @@ import os
 from pathlib import Path
 
 PARENT = Path(__file__).resolve().parent.parent
-# The pinned load-gate worktree first: the plain checkout is also used to train new models and changes branch.
-NAMES = ("Isaac-hydraulic-actuator-load-gate", "Isaac-hydraulic-actuator")
+# The pinned checkout of a release first: the plain checkout is also used to train new models and changes branch.
+NAMES = ("Isaac-hydraulic-actuator-release", "Isaac-hydraulic-actuator")
 
 
 def actuator_checkout(path=None):

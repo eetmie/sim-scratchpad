@@ -458,7 +458,7 @@ def create_motion(args, stage, command_source, bridge, sand=None, *, floating=Fa
 
         feedback = SoilLoad(joints)
         stall_nm = args.soil_stall_nm or STALL_NM
-        soil_gate = HydraulicSoilGate(args.actuator_repo, feedback, stall_nm)
+        soil_gate = HydraulicSoilGate(feedback, stall_nm)
         sand.enable_load_feedback(feedback)
         logger.info("Soil load slew/boom/arm/bucket stall torques %s N m (experimental)", stall_nm)
     motion = HydraulicMotion(joints.initial, joints.limits, dynamics=not args.nodynamics,

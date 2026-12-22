@@ -74,7 +74,7 @@ def record(args):
     for path in ("/World/excavator_bucket", "/World/container"):
         stage.Load(path)
     stage.SetEditTarget(stage.GetSessionLayer())
-    session = Session(stage, 1)
+    session = Session(stage, 1, backend=args.soil_backend)
     sand, rig, motion = session.sand, session.rig, session.motion
     soil, feedback, DT = sand.soil, sand.feedback, session.DT
     replay = args.what == "replay"
@@ -132,7 +132,8 @@ def record(args):
             top = surface[i, j] + lift + base[2]
             floor = np.median(soil.base[soil.block]) if hasattr(soil, "block") else -DEPTH
             rig_pose = lambda p: Gf.Matrix4d(*rig.world_transforms(p)[BUCKET_PATH].T.astype(float).ravel())
-            soil.reset(top=top)
+            if not replay:
+                soil.reset(top=top)
             sand._carry, sand.previous_transform = 0.0, rig_pose(q[0])
             quiet()
             motion.initial = q[0].copy()
@@ -193,7 +194,7 @@ def record(args):
         sim, real = (np.array(x) for x in zip(*travels))
         for j in (1, 2, 3):
             m = np.abs(real[:, j]) > 5
-            print(f"load_arm {args.arm:g} {JOINTS[j]:6s} {m.sum():3d} strokes: sim travel / real travel "
+            print(f"{args.soil_backend} load_arm {args.arm:g} {JOINTS[j]:6s} {m.sum():3d} strokes: sim travel / real travel "
                   f"{np.abs(sim[m, j]).sum() / np.abs(real[m, j]).sum():.2f}, median error "
                   f"{np.median(np.abs(sim[m, j] - real[m, j])):.1f} deg, correlation "
                   f"{np.corrcoef(sim[m, j], real[m, j])[0, 1]:.2f}", flush=True)
@@ -259,11 +260,11 @@ def air(step=15, length=30):
 
 def fit(args):
     import torch
-    from hydraulic_motion import DT, HydraulicSoilGate, STALL_NM, actuator_checkout
+    from hydraulic_motion import DT, HydraulicSoilGate, STALL_NM
 
     torch.set_num_threads(1)
     data = dict(np.load(args.file))
-    gate = HydraulicSoilGate(actuator_checkout(None), Stored(), STALL_NM)
+    gate = HydraulicSoilGate(Stored(), STALL_NM)
     spans = list(windows(data))
     travel = lambda v: np.array([np.degrees(v[a:b].sum(0) * DT) for a, b in spans])
     real = np.array([np.degrees(data["q"][b - 1] - data["q"][a]) for a, b in spans])
@@ -300,6 +301,7 @@ def main():
     parser.add_argument("file", nargs="?")
     parser.add_argument("--out")
     parser.add_argument("--arm", type=float, default=1.0, help="load_arm for replay")
+    parser.add_argument("--soil-backend", choices=("pbd", "mpm", "mpm-explicit"), default="pbd")
     parser.add_argument("--least", type=float, default=0.5, help="min_soil_speed for replay")
     args = parser.parse_args()
     if args.what != "fit":

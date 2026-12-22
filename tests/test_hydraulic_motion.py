@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from hydraulic_motion import DT, HydraulicMotion, HydraulicSoilGate, MotionWorker, SceneJoints, actuator_checkout
+from hydraulic_motion import DT, EndStopGuard, HydraulicMotion, HydraulicSoilGate, MotionWorker, SceneJoints
 from ir_views import scaled_camera
 from launch_3dgs import parse_arguments
 
@@ -123,14 +123,10 @@ def test_partial_basin_contact_reports_the_velocity_used_by_the_model():
 
 
 @pytest.mark.parametrize("gain", [1.0, 0.06])
-def test_external_load_gate_slows_loaded_joints_and_resets(gain):
-    try:
-        repo = actuator_checkout()
-    except FileNotFoundError as error:
-        pytest.skip(str(error))
+def test_load_gate_slows_loaded_joints_and_resets(gain):
     torque = np.array([0., -9. / gain, 0., 0.])
     feedback = SimpleNamespace(torques=lambda position: torque, min_speed=0.0)
-    gate = HydraulicSoilGate(repo, feedback, [22, 12, 8, 3], load_gain=gain)
+    gate = HydraulicSoilGate(feedback, [22, 12, 8, 3], load_gain=gain)
     rig = SceneJoints(scene())
     motion = HydraulicMotion(rig.initial, rig.limits, dynamics=False, soil_gate=gate)
     history = []
@@ -155,13 +151,9 @@ def test_external_load_gate_slows_loaded_joints_and_resets(gain):
 
 
 def test_load_far_past_stall_still_leaves_half_the_free_speed():
-    try:
-        repo = actuator_checkout()
-    except FileNotFoundError as error:
-        pytest.skip(str(error))
     load = np.array([-110., -60., -40., -15.])  # five times the stall
     feedback = SimpleNamespace(torques=lambda position: load, min_speed=0.5)
-    gate = HydraulicSoilGate(repo, feedback, [22, 12, 8, 3])
+    gate = HydraulicSoilGate(feedback, [22, 12, 8, 3])
     rig = SceneJoints(scene())
     motion = HydraulicMotion(rig.initial, rig.limits, dynamics=False, soil_gate=gate)
     motion.arm_model = SimpleNamespace(predict_velocity=lambda *_: [0.5, 0.25, 0.125, 0.0], reset=lambda: None)
@@ -171,15 +163,21 @@ def test_load_far_past_stall_still_leaves_half_the_free_speed():
     np.testing.assert_allclose(gate.report()["min_speed_factor"], 0.5)
 
 
+def test_a_joint_pushed_into_its_end_stop_rests_there_until_the_valve_lets_go():
+    guard = EndStopGuard([[-1, 1]] * 3)
+    position = np.array([0.999, -1.0, 0.0])
+    still, bounce = np.array([0.5, 0.3, 0.2]), np.array([-0.4, 0.3, 0.2])
+    # The boom still travels its last step, the arm is held at the stop it is pushed into, the bucket moves freely.
+    np.testing.assert_array_equal(guard.apply(position, still, np.array([1, -1, 1])), [0.5, 0, 0.2])
+    np.testing.assert_array_equal(guard.apply(position, bounce, np.array([1, -1, 1])), [0, 0, 0.2])
+    np.testing.assert_array_equal(guard.apply(position, bounce, np.array([0, 1, 1])), bounce)
+
+
 def test_stall_torque_depends_on_the_joint_direction():
-    try:
-        repo = actuator_checkout()
-    except FileNotFoundError as error:
-        pytest.skip(str(error))
     load = np.array([-8., -8., -8., -8.])  # opposes positive motion only
     feedback = SimpleNamespace(torques=lambda position: load, min_speed=0.0)
     stall = ((16, 16), (10, 32), (12, 16), (6, 10))
-    gate = HydraulicSoilGate(repo, feedback, stall)
+    gate = HydraulicSoilGate(feedback, stall)
     np.testing.assert_allclose(gate.apply(np.zeros(4), np.ones(4)), np.sqrt(1 - np.array([0.5, 0.25, 0.5, 0.8])))
     load *= -1
     gate.reset()

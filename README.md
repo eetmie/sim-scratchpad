@@ -15,14 +15,14 @@ all 917,519 Gaussians at their surveyed positions and degree-zero spherical harm
 
 ## Run the demo on Linux
 
-Use Isaac Lab with Isaac Sim 6.2 and its Python environment. Put the three checkouts side by side under `IsaacLab/scripts`. The robot repository supplies the mapper and the actuator repository supplies the load-aware models. These commands are for a fresh installation.
+Use Isaac Lab with Isaac Sim 6.2 and its Python environment. Put the three checkouts side by side under `IsaacLab/scripts`. The robot repository supplies the mapper and the actuator repository supplies the learned valve models. These commands are for a fresh installation.
 
 ```bash
 cd IsaacLab/scripts
 git clone https://github.com/eetmie/sim-scratchpad.git
 git clone https://github.com/eetmie/kaivuriprokkis.git
 git -C kaivuriprokkis checkout 1412ea056dc282a472af3195162a7f30e2c196a0
-git clone --branch load-gate https://github.com/eetmie/Isaac-hydraulic-actuator.git
+git clone https://github.com/eetmie/Isaac-hydraulic-actuator.git
 cd sim-scratchpad
 uv run --no-sync python build_fastdem.py
 ```

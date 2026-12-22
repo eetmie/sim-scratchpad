@@ -42,7 +42,7 @@ def git(repo, *words):
 
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
-    repo, valves = tmp_path / "repo", tmp_path / "Isaac-hydraulic-actuator-load-gate"
+    repo, valves = tmp_path / "repo", tmp_path / "Isaac-hydraulic-actuator-release"
     for folder in (repo / "loop/tools", repo / "loop/proposals", repo / "training", repo / "config",
                    valves / "actuators", valves / "models/slew"):
         folder.mkdir(parents=True)
@@ -94,7 +94,7 @@ def test_lock_covers_scene_ranges_sim_files_and_valve_models(repo):
     assert run(repo, "loop/check_locked.py").returncode == 0  # the expert's planning stays open
     edit(repo / "dig_expert.py", "(-6.0, 6.0)", "(0.0, 0.0)")
     (repo / "soil.py").write_text("GRAVITY = 1.0\n")
-    (repo.parent / "Isaac-hydraulic-actuator-load-gate/models/slew/x_mean.npy").unlink()
+    (repo.parent / "Isaac-hydraulic-actuator-release/models/slew/x_mean.npy").unlink()
     result = run(repo, "loop/check_locked.py")
     assert result.returncode == 1
     assert {"dig_expert.py::RANGES", "soil.py", "actuator:models/slew/x_mean.npy"} <= set(result.stderr.split())
