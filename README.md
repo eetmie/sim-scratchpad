@@ -109,9 +109,13 @@ systemd-inhibit --what=sleep:idle uv run --no-sync python tools/collect_night.py
 `robot_to_bag.py` turns the robot's native recordings into the same bags, and the same converter makes the dataset:
 
 ```bash
-uv run --no-sync python robot_to_bag.py /data/datasets/human-driving-demo001 --out logs/bags/demo001
+uv run --no-sync python robot_to_bag.py /data/datasets/human-driving-demo001 --out logs/bags/demo001 \
+  --maps /data/datasets/human-driving-demo001-maps/cabin-arm-fused/heightmaps
 uv run --script bag_to_lerobot.py $D/bags/env_* logs/bags/demo001 --root logs/datasets/mixed --repo-id local/mixed
 ```
+
+`--maps` is for takes recorded without their own height maps; a dataset needs maps in all of its episodes or in none.
+`--noise` and `training/noisy_frames.py` take simulated recordings only.
 
 Topics are in radians and in the signs of `/excavator/command` on both machines. Datasets follow the robot's own
 exporter (`robot_dataset.py`): `observation.state` in degrees as the controller has them, `action` in the controller's
