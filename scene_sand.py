@@ -415,12 +415,27 @@ class SandController:
         self.soil.reset(top=top, stamp=object_stamp(self.stage, self.soil.cx, self.soil.cy))
         self._carry = 0.0
         self.previous_transform = self.bucket.ComputeLocalToWorldTransform(Usd.TimeCode.Default())
-        self.layer.Clear()
+        self._clear_layer()
         self._reset_publication()
         if self.feedback is not None:
             self.feedback.reset()
         if terrain:
             self.publish()  # the saved scene only holds the flat fill
+
+    def _clear_layer(self):
+        """Back to the saved scene, without making or removing a prim: batched collection copies only values."""
+        if self._load is None:
+            self.layer.Clear()
+            return
+        paths = []
+        self.layer.Traverse(Sdf.Path.absoluteRootPath, paths.append)
+        load = self._load.GetPath()
+        with Sdf.ChangeBlock():
+            for path in paths:
+                if path.IsPrimPropertyPath() and not path.HasPrefix(load):
+                    del self.layer.GetPrimAtPath(path.GetPrimPath()).properties[path.name]
+        with Usd.EditContext(self.stage, self.layer):
+            self._load.GetVisibilityAttr().Set(UsdGeom.Tokens.invisible)
 
     def close(self):
         session = self.stage.GetSessionLayer()
@@ -597,8 +612,10 @@ class SandController:
                 )
                 self._grains = UsdGeom.Points.Get(self.stage, f"{PIT_PATH}/MovingGrains")
                 self._load = None
-            if self._load is None and soil.drawn_grains is not None:
+            # From the first frame on, although it is empty; see _clear_layer.
+            if self._load is None and self.backend != "pbd":
                 self._load = UsdGeom.Mesh.Define(self.stage, f"{PIT_PATH}/Load")
+                self._load.CreateVisibilityAttr(UsdGeom.Tokens.invisible)
                 self._load.CreateSubdivisionSchemeAttr(UsdGeom.Tokens.none)
                 self._load.CreateDoubleSidedAttr(True)
                 self._load.SetNormalsInterpolation(UsdGeom.Tokens.vertex)

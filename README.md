@@ -104,7 +104,8 @@ ros2/raw_to_bag.sh $D/raw/env_0 $D/bags/room_0                                  
 
 Infrared is stored as AV1 with the real robot's settings, depth lossless; the height maps are rebuilt from the depth.
 On an RTX 5080 and a six-core i5-8600K at 640x480, four rooms with the splat record at about 1.5x real time and
-twelve rooms with `--no-splat` at over 3x. With the splat a shared renderer adds faint, steady dark patches that grow
+twelve rooms with `--no-splat` at over 3x. With `--soil-backend mpm-explicit`, four rooms with the splat ran at 1.3x
+(PBD 1.4x the same day). With the splat a shared renderer adds faint, steady dark patches that grow
 with the number of rooms: 8 % of the image is off by more than 4 grey levels at four rooms, 29 % at twelve.
 
 `tools/collect_night.py` repeats this in sessions with new seeds until there are enough hours of successful episodes:

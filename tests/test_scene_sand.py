@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from pxr import Usd, UsdGeom, UsdPhysics, UsdShade
+from pxr import Tf, Usd, UsdGeom, UsdPhysics, UsdShade
 
 from scene_sand import (
     BUCKET_PATH,
@@ -742,6 +742,35 @@ def test_seeded_resets_redraw_terrain_and_soil_reproducibly():
         assert spec_a == spec_b
         np.testing.assert_array_equal(height_a, height_b)
     assert first[0][0] != other[0][0]
+
+
+def test_the_drawn_load_is_in_the_scene_from_the_first_frame():
+    stage, _ = scene()
+    controller = SandController(stage, device="cpu")
+    try:
+        controller.backend = "mpm-explicit"  # what publishing goes by; the sand itself would need CUDA
+        controller._sand = None
+        controller.publish()
+        load = UsdGeom.Mesh.Get(stage, f"{PIT_PATH}/Load")
+        assert load and load.GetVisibilityAttr().Get() == UsdGeom.Tokens.invisible
+        prims = {str(p.GetPath()) for p in stage.Traverse()}
+        points = np.array(((0, 0, 0), (0.01, 0, 0), (0, 0.01, 0)), np.float32)
+        controller.soil.drawn_grains = np.empty((0, 3), np.float32), np.empty(0, np.float32)
+        controller.soil.load_surface = points, points, np.array(((0, 1, 2),), np.int32), points[:, :2]
+        controller.publish()
+        assert load.GetVisibilityAttr().Get() == UsdGeom.Tokens.inherited
+        resynced = []
+        listener = Tf.Notice.Register(
+            Usd.Notice.ObjectsChanged, lambda notice, _: resynced.extend(map(str, notice.GetResyncedPaths())), stage)
+        controller.soil.drawn_grains = None
+        controller.reset()  # the next episode
+        controller.publish()
+        listener.Revoke()
+        assert load.GetVisibilityAttr().Get() == UsdGeom.Tokens.invisible
+        assert not [path for path in resynced if "." not in path]
+        assert {str(p.GetPath()) for p in stage.Traverse()} == prims
+    finally:
+        controller.close()
 
 
 def test_each_soil_backend_gets_its_own_load_on_the_arm(tmp_path):
