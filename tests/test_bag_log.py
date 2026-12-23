@@ -181,7 +181,7 @@ def test_a_real_take_gives_what_the_robots_exporter_pairs_with_each_image(tmp_pa
     images = np.arange(frames * 24 * 32).reshape(frames, 24, 32).astype(np.uint16)
     for number, camera in enumerate(("cam1", "cam2")):
         (take.parent / f"{camera}.depth.json").write_text(json.dumps(
-            {"rotation_deg": 180 * (camera == "cam1"), "depth_scale_m": 1e-4,
+            {"rotation_deg": 180 * (camera == "cam1"), "depth_scale_m": 1e-4, "disparity_shift": 3 * (camera == "cam1"),
              "depth_intrinsics": lens, "ir_intrinsics": lens}))
         np.repeat(np.arange(frames, dtype=np.uint8) * 10 + 100 * number, 24 * 32).tofile(take / f"{camera}.y8")
         with open(take / f"{camera}.depth.zst", "wb") as file:
@@ -218,7 +218,7 @@ def test_a_real_take_gives_what_the_robots_exporter_pairs_with_each_image(tmp_pa
     mm = [bag_io.image_pixels(m) for topic, m in messages if topic == "/excavator/cameras/cabin/depth/image_raw"]
     np.testing.assert_allclose(mm, (images + 1) / 10, atol=0.51)
     info, = (m for topic, m in messages if topic == "/excavator/cameras/arm/depth/camera_info")
-    assert (info.k[2], info.k[5]) == (21, 14)  # the lens of pixels turned by 180 degrees
+    assert (info.k[2], info.k[5]) == (24, 14)  # shifted by 3 columns, then turned by 180 degrees
     rows = [json.loads(m.data) for topic, m in messages if topic == "/excavator/native_sample"]
     assert len(rows) == 3 * frames + 2 and rows[2]["frame_index"] == 0
 

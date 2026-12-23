@@ -106,10 +106,12 @@ def convert(take, number, out, maps=None, depth_hz=None):
                                           "session": session, "depth_calibration": calibration}}, began, latched=True)
     event("start", {}, began)
     for camera, sensor in calibration.items():
-        name, turn = CAMERAS[camera], sensor["rotation_deg"]
-        for leaf, key, frame in (("camera_info", "ir_intrinsics", ir_frame(name)),
-                                 ("depth/camera_info", "depth_intrinsics", camera_frame(name))):
-            info = bag_io.camera_info_message(turned_intrinsics(sensor[key], turn), began, frame)
+        name, turn, lens = CAMERAS[camera], sensor["rotation_deg"], sensor["depth_intrinsics"]
+        # The disparity shift moves the depth image that many columns to the left on the sensor; the SDK leaves it out.
+        lens = {**lens, "ppx": lens["ppx"] - sensor.get("disparity_shift", 0)}
+        for leaf, intrinsics, frame in (("camera_info", sensor["ir_intrinsics"], ir_frame(name)),
+                                        ("depth/camera_info", lens, camera_frame(name))):
+            info = bag_io.camera_info_message(turned_intrinsics(intrinsics, turn), began, frame)
             bag.write(camera_topic(name, leaf), "sensor_msgs/msg/CameraInfo", info, began, latched=True)
     measured = 0
     for row in rows:
