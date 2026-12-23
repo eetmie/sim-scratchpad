@@ -169,9 +169,11 @@ RANGES = {
     "machine_yaw_deg": (-6.0, 6.0),
     "container_shift_m": (-0.04, 0.04),
     "container_yaw_deg": (-15.0, 15.0),
-    "light_intensity": (0.6, 1.4),  # times the authored intensity
+    # Times the authored intensity. Around 2, as sand reflects more infrared than visible light: in the real cabin
+    # pictures it is about as bright as the scan behind it (0.95), at 1 only 0.66 of that.
+    "light_intensity": (1.3, 2.7),
     "light_temperature_k": (4500.0, 6500.0),  # below about 4000 K the renderer washed the sand out to white
-    "light_shift_m": (-0.25, 0.25),  # each axis, moves the shadows
+    "light_shift_m": (-0.25, 0.25),  # each axis, moves the shadows; both lights go up and down together
     "command_delay_ticks": (0, 4),  # 10 ms control ticks
     "command_noise": (0.0, 0.03),  # standard deviation on open valves
 }
@@ -850,10 +852,28 @@ class DigExpert:
             orient = authored["xformOp:orient"]
             ops["xformOp:orient"].Set(type(orient)(turn) * orient)
 
-    def randomize(self):
-        """Draw this episode's scene; the sand is drawn by SandController's own seed on its reset."""
+    def _draw_lights(self):
         from pxr import Sdf
 
+        lights, height = {}, None
+        for path in LIGHTS:
+            shift = self.rng.uniform(*RANGES["light_shift_m"], 3)
+            # The wide light is an opaque panel, stored at the same height as the small one: keep that one below it, or
+            # it lights nothing and the sand goes dark.
+            height = shift[2] = shift[2] if height is None else height - 0.01
+            scale = self.rng.uniform(*RANGES["light_intensity"])
+            kelvin = self.rng.uniform(*RANGES["light_temperature_k"])
+            self._place(path, shift, 0.0)
+            prim = self.stage.GetPrimAtPath(path)
+            prim.GetAttribute("inputs:intensity").Set(self.intensity[path] * scale)
+            prim.CreateAttribute("inputs:enableColorTemperature", Sdf.ValueTypeNames.Bool).Set(True)
+            prim.CreateAttribute("inputs:colorTemperature", Sdf.ValueTypeNames.Float).Set(kelvin)
+            lights[path.rsplit("/", 1)[1]] = {"shift_m": shift.round(3).tolist(), "intensity": round(scale, 3),
+                                              "temperature_k": round(kelvin)}
+        return lights
+
+    def randomize(self):
+        """Draw this episode's scene; the sand is drawn by SandController's own seed on its reset."""
         draw = {name: self.rng.uniform(low, high) for name, (low, high) in RANGES.items()}
         draw["command_delay_ticks"] = int(self.rng.integers(RANGES["command_delay_ticks"][0],
                                                             RANGES["command_delay_ticks"][1] + 1))
@@ -871,18 +891,7 @@ class DigExpert:
                 draw[name] = self.rng.uniform(*RANGES[name])
         else:
             raise RuntimeError("No machine and container placement puts the container within reach")
-        lights = {}
-        for path in LIGHTS:
-            shift = self.rng.uniform(*RANGES["light_shift_m"], 3)
-            scale = self.rng.uniform(*RANGES["light_intensity"])
-            kelvin = self.rng.uniform(*RANGES["light_temperature_k"])
-            self._place(path, shift, 0.0)
-            prim = self.stage.GetPrimAtPath(path)
-            prim.GetAttribute("inputs:intensity").Set(self.intensity[path] * scale)
-            prim.CreateAttribute("inputs:enableColorTemperature", Sdf.ValueTypeNames.Bool).Set(True)
-            prim.CreateAttribute("inputs:colorTemperature", Sdf.ValueTypeNames.Float).Set(kelvin)
-            lights[path.rsplit("/", 1)[1]] = {"shift_m": shift.round(3).tolist(), "intensity": round(scale, 3),
-                                              "temperature_k": round(kelvin)}
+        lights = self._draw_lights()
         self.rig.refresh_base()
         contact = self.worker.motion.contact
         if contact is not None:

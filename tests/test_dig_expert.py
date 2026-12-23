@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from dig_expert import SCOOP_LENGTH, WALL_CLEARANCE, dig_sites, near_walls
+from dig_expert import LIGHTS, SCOOP_LENGTH, WALL_CLEARANCE, DigExpert, dig_sites, near_walls
 from hydraulic_motion import SteppedWorker
 from scene_sand import DEPTH, PIT_SIZE, local_xy, rim_height
 
@@ -73,3 +73,20 @@ def test_valves_ramp_from_dead_zone_instead_of_jumping():
     for _ in range(100):
         last = plan._smooth(np.array((0.5, 0.7, -0.7, 0.0)), 1)
     assert np.allclose(last, (0.5, 0.7, -0.7, 0.0))
+
+
+def test_the_wide_light_never_hides_the_small_one():
+    from pxr import Usd, UsdGeom, UsdLux
+
+    stage, expert = Usd.Stage.Open("demo_env.usd", load=Usd.Stage.LoadNone), DigExpert.__new__(DigExpert)
+    stage.SetEditTarget(stage.GetSessionLayer())
+    expert.stage, expert.rng, expert.authored, expert.intensity = stage, np.random.default_rng(1), {}, {}
+    lights = [UsdLux.RectLight.Get(stage, path) for path in LIGHTS]
+    for path, light in zip(LIGHTS, lights):
+        ops = {op.GetOpName(): op for op in UsdGeom.Xformable(light).GetOrderedXformOps()}
+        expert.authored[path] = ops, {name: op.Get() for name, op in ops.items()}
+        expert.intensity[path] = light.GetIntensityAttr().Get()
+    for _ in range(30):
+        expert._draw_lights()
+        wide, small = (UsdGeom.XformCache().GetLocalToWorldTransform(light.GetPrim())[3][2] for light in lights)
+        assert small < wide - 0.005  # the wide one is an opaque panel, which would hide the small one
