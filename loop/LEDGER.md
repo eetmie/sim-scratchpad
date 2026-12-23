@@ -602,3 +602,48 @@ On the 4-minute test scenes (seed 910000, episode 0 of rooms 0-3), so their take
   floor +0.05 points. expert_long vs it004: +1150 ± 170, no stall, timeouts +0, floor 0.1 %; vs it008: +3 ± 72, floor
   +0.05 points. Passes the keep rule: it009 kept. Same sand as it008, with the smoother scoop and the coordinated way
   down.
+
+## Model v4_cabin_arm (2026-12-23, supervised; written before the training started)
+- Person: "Hopefully we can clutch simple model for christmas that works irl!!" So: what the robot's live program takes
+  today, two infrared images and three joint angles, no height map and no slew.
+- Data: /data/datasets/sand-mpm-2026-12-23, 575 successful episodes, 10.7 h, recorded at 8922b01: the it009 expert with
+  half of the starts varied, MPM sand (`--soil-backend mpm-explicit`), the released valve models, lights that match the
+  real pictures. No takeovers and no repeats: v3's came from the old sand, the old expert and dark pictures.
+- Recipe: v3's (ResNet-18 ACT, noisy frames, --change-images, 100k steps, last 10 % of the episodes held out) but
+  - joints hidden in 15 % of the samples instead of 45: the person's wish, and v3_cabin_arm_hide15 used its joints on
+    the real drive (0.28 against 0.08). They give the bucket's height, which v3 misjudged on the real machine;
+  - brightness 0.45-2.2x instead of 0.5-3.5x: the pictures no longer come out at half the real brightness (mean 71 and
+    76, v3's live drives 80 to 85).
+- Baseline: v3_cabin_arm in the same new sand and light, same seeds. Its older results are not comparable.
+- Rule to put it on the robot, all of:
+  - sand mean in policy_clean and policy_long at least v3's minus the paired standard error;
+  - stalls over 6 s in the two suites together at most 3;
+  - arm-in command in the sand (scoop_activity.py) with a median of at least 0.6 (v3: 0.39 in the old sim, 0.21-0.24 on
+    the real machine; the person 0.84);
+  - human-driving-demo001, same direction as the human in lift, tilt and scoop not lower than v3's (59, 27, 52 %) by
+    more than 5 points.
+- Also measured, no limit: where the slew stands when the bucket opens, and the share of the sand that lands in the
+  container. The slew angle is not an input, so the dumps depend on the cameras alone, as in v3.
+- Results (2026-12-23; v3_cabin_arm -> v4_cabin_arm, same scenes on the new sand; paired difference ± standard error).
+  Training 1 h 46 min, held-out loss 0.117 (another held-out set than v3's 0.129).
+  - sand: clean 422 -> 1325 (+903 ± 69, better in 38 of 40), long 1902 -> 4261 (+2359 ± 506, 8 of 8). Met.
+    Worst tenth in clean 0 -> 908; scenes with nothing in the container 10 -> 0. v3 had 1153 and 4667 on the old sand.
+  - stalls over 6 s (scorecard.py): clean 5 -> 1, long 3 -> 0. Met.
+  - arm-in in the sand: clean 0.38 -> 0.47, long 0.38 -> 0.47. NOT met (0.6). The expert itself has 0.51 in this set (one
+    room, 19 strokes), so the limit could not be reached by imitation; it was set without measuring that first.
+  - human-driving-demo001, same direction as the human (slew, lift, tilt, scoop): 38, 58, 27, 52 -> 41, 62, 47, 47 %.
+    Met, the scoop right at the limit. Opposite direction: slew 17 -> 0 %, tilt 11 -> 27 %, not explained yet.
+  - on the pictures of v3's live drives where the arm stood still in the sand: arm-in 0.12 and 0.17 -> 0.62 and 0.62.
+  - dumps: v3 let 58 % of its openings end in the container, the rest over the pit (slew -9 to 23 deg). v4 opened
+    over the container every time (slew 84 to 100 deg).
+  - weakness: in 2 of the 8 long scenes it keeps digging a spot it has already dug out, comes up nearly empty and
+    carries that to the container; 16 % of the dumps in long bring under 100 ml.
+- Verdict: three criteria of four met. Whether it goes on the robot anyway is the person's decision.
+- Near-zero commands (2026-12-23): on the pictures of v3's live drives, 65 % of v4's slew commands are not zero but under
+  0.02 (v3: 66 %), never exactly 0. The robot's PWM layer drives the slew at the edge of its dead band for those, so a
+  turning slew slides on: the cause found after the first drives. The new slew network (model_slew, in this set)
+  slides like the real one on the person's own drive (medians 7.4, 5.6, 5.0, 3.6 against 6.7, 5.4, 3.1, 3.3 deg; the old
+  one 4.2, 3.6, 3.7, 2.1), but on v3's first live drive 4.6 against 11.4. So the bundle now turns commands under 0.02
+  into an exact 0 (export_act_bundle.py --zero-band; the robot's settings stay as they are, the person's decision).
+  In the same 40 clean scenes with the dead zone: sand 1325 -> 1316 (-9 ± 26), worst tenth 908 -> 948, stalls over 6 s
+  1 -> 0, all 104 dumps over the container. No loss; bundle act-v4_cabin_arm_zero is on the robot, not driven yet.
