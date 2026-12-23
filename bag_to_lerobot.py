@@ -36,6 +36,9 @@ own frames. ``sim_episodes.jsonl`` then also has the segment's first frame and i
 The recordings are free of sensor noise. --noise adds the real machine's joint, camera mount, depth and infrared errors
 (config/noise.json, or --noise FILE), drawn per episode and noted in ``sim_episodes.jsonl``. The episodes and their
 order stay the same, so clean and noisy datasets from the same recordings pair up.
+
+--no-images leaves the pictures out, 20 times as fast: enough for training, which takes them from
+training/noisy_frames.py.
 """
 
 import argparse
@@ -56,20 +59,21 @@ from sensor_noise import DEFAULT, EpisodeNoise, load_config  # noqa: E402
 FPS = 30  # of a recording that does not say
 
 
-def read_episodes(recording, robot_repo=None, fastdem=None, *, noise=None, noise_seed=0):
+def read_episodes(recording, robot_repo=None, fastdem=None, *, noise=None, noise_seed=0, pictures=True):
     """Yield (frames, info) per episode; ``frames`` is a generator to exhaust before asking for the next episode.
 
     Each frame is (stamp_ns, images, state, action). ``info["result"]`` is there once the frames are exhausted.
-    ``noise`` is a sensor_noise configuration; each episode's draw is then in ``info["noise"]``.
+    ``noise`` is a sensor_noise configuration; each episode's draw is then in ``info["noise"]``. Without ``pictures``
+    the same frames come with no images.
     """
     recording, manifest = Path(recording), read_manifest(recording)
     offline, mapless = manifest.get("maps") == "offline", manifest.get("maps") == "none"
     if noise is not None and not offline:
         raise ValueError(f"{recording} holds finished height maps, not depth: noise cannot be added to it")
-    mapper = OfflineMapper(manifest, robot_repo, fastdem) if offline else None
+    mapper = OfflineMapper(manifest, robot_repo, fastdem) if offline and pictures else None
     limit = manifest.get("profile", {}).get("height_color_limit_m", 0.12)
     ends = episode_results(recording)  # an episode's result comes after its frames, so look ahead
-    records = read_records(recording)
+    records = read_records(recording, decode=pictures)
     following = None  # the "episode" record that ended the previous episode
 
     def frames(info):
@@ -100,12 +104,15 @@ def read_episodes(recording, robot_repo=None, fastdem=None, *, noise=None, noise
                 if done := finished():
                     yield done
                 joints = joints or info["joints"]
-                images, angles = {name: arrays[name] for name in ("ir_cabin", "ir_arm")}, arrays["joints"][joints]
+                images = {name: arrays[name] for name in ("ir_cabin", "ir_arm")} if pictures else {}
+                angles = arrays["joints"][joints]
                 if errors is not None:
                     images = {name: errors.infrared_image(image) for name, image in images.items()}
                     angles = angles + errors.joint_error(meta["stamp_ns"])
                 frame = (meta["stamp_ns"], images, native_degrees(angles))
                 action = control = None
+            elif not pictures and kind in ("maps", "depth"):
+                maps = {}
             elif kind == "maps" or (kind == "depth" and mapper is not None):
                 if meta["stamp_ns"] > frame[0]:
                     raise ValueError(f"{recording}: a map at {meta['stamp_ns']} is newer than its image at {frame[0]}")
@@ -150,7 +157,7 @@ SKIP = ("joints", "controls", "parts", "segments")  # info entries left out of s
 
 
 def convert(recordings, root, repo_id, *, keep_all=False, robot_repo=None, fastdem=None, episodes=None,
-            noise=None, noise_seed=0, expert_segments=False, min_frames=10):
+            noise=None, noise_seed=0, expert_segments=False, min_frames=10, pictures=True):
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
     root, dataset, kept, total = Path(root), None, [], 0
@@ -162,7 +169,8 @@ def convert(recordings, root, repo_id, *, keep_all=False, robot_repo=None, fastd
             fps = manifest.get("setup", {}).get("ir_hz", FPS)
             # The sim's clock is exact. The robot's cameras run free: no image may be missing, as its exporter demands.
             slack = 2 if manifest.get("clock_mode") == "fixed" else 0.5e9 / fps
-            for frames, info in read_episodes(recording, robot_repo, fastdem, noise=noise, noise_seed=noise_seed):
+            for frames, info in read_episodes(recording, robot_repo, fastdem, noise=noise, noise_seed=noise_seed,
+                                              pictures=pictures):
                 count, started, first, trigger, last = 0, time.monotonic(), None, None, None
 
                 def end_segment():
@@ -202,8 +210,8 @@ def convert(recordings, root, repo_id, *, keep_all=False, robot_repo=None, fastd
                         # LeRobot's own video defaults (AV1, CRF 30, key frame every 2nd image: quick random access).
                         # Its live encoder skips images when it falls behind unless told to wait.
                         dataset = LeRobotDataset.create(repo_id, fps, features(images), root=root,
-                                                        robot_type=ROBOT_TYPE, streaming_encoding=True,
-                                                        encoder_drop_on_full=False)
+                                                        robot_type=ROBOT_TYPE, use_videos=pictures,
+                                                        streaming_encoding=pictures, encoder_drop_on_full=False)
                     elif dataset.fps != fps:
                         raise ValueError(f"{recording} has {fps} images a second, the dataset {dataset.fps}")
                     if count and abs(stamp - last - 1e9 / fps) > slack:
@@ -265,6 +273,7 @@ def main():
     parser.add_argument("--noise", type=Path, nargs="?", const=DEFAULT, metavar="FILE",
                         help="Add the real machine's sensor noise, set by config/noise.json or the settings FILE changes")
     parser.add_argument("--noise-seed", type=int, default=0, help="Another seed draws other noise (default: 0)")
+    parser.add_argument("--no-images", action="store_true", help="Only joint angles and commands, for training")
     parser.add_argument("--robot-repo", type=Path, help="kaivuriprokkis checkout; default: the one recorded with")
     parser.add_argument("--fastdem", type=Path, help="FastDEM executable")
     parser.add_argument("--expert-segments", action="store_true",
@@ -276,7 +285,7 @@ def main():
     kept, total = convert(args.recordings, args.root, args.repo_id, keep_all=args.all, robot_repo=args.robot_repo,
                           fastdem=args.fastdem, episodes=args.episodes,
                           noise=load_config(args.noise) if args.noise else None, noise_seed=args.noise_seed,
-                          expert_segments=args.expert_segments, min_frames=args.min_frames)
+                          expert_segments=args.expert_segments, min_frames=args.min_frames, pictures=not args.no_images)
     print(f"{len(kept)} episodes, {total} frames in {time.monotonic() - started:.0f} s: {args.root}")
 
 

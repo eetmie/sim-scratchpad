@@ -7,19 +7,20 @@ import numpy as np
 import pyarrow.parquet as pq
 import torch
 from image_changes import change_images
-from inputs import KEYS, NAMES, PREFIX, SIZES, STATE, policy_image, policy_state
+from inputs import KEYS, PREFIX, SIZES, STATE, policy_image, policy_state
 
 
 def variant_metadata(meta, images):
-    """Reduce LeRobotDatasetMetadata (in memory only) to one variant's inputs: its images and no slew."""
+    """Reduce LeRobotDatasetMetadata (in memory only) to one variant's inputs: its images and no slew. The images need
+    not be in the dataset (bag_to_lerobot.py --no-images)."""
     features, stats = meta.info.features, meta.stats
     for key in [key for key in features if key.startswith(PREFIX)]:
-        name = NAMES[key.removeprefix(PREFIX)]
-        if name in images:
-            features[key] = {**features[key], "shape": (*SIZES[name], 3)}
-        else:
-            del features[key]
-            stats.pop(key, None)
+        del features[key]
+        stats.pop(key, None)
+    for name in images:
+        key = PREFIX + KEYS[name]
+        features[key], stats[key] = {"dtype": "video", "shape": (*SIZES[name], 3),
+                                     "names": ["height", "width", "channels"]}, {}
     state = features["observation.state"]
     if list(state["names"]) != ["slew", *STATE]:
         raise ValueError(f"Unexpected joint order {state['names']}")
