@@ -62,7 +62,8 @@ def run(args):
     socket = None if expert else tempfile.mktemp(prefix="act-", suffix=".sock")
     settings = {"digger": args.digger, "out": str(out), "socket": socket, "seconds": args.seconds,
                 "execute": args.execute, "seed": args.seed, "envs": args.envs, "episodes": args.episodes,
-                "messy": args.messy, "empty_bucket": args.empty_bucket,
+                "messy": args.messy, "empty_bucket": args.empty_bucket, "soil_backend": args.soil_backend,
+                "zero_band": args.zero_band,
                 "takeover": None if args.takeover is None else json.loads(Path(args.takeover).read_text()) if args.takeover else {}}
     server = None
     maps = False
@@ -71,7 +72,8 @@ def run(args):
         if not expert:
             checkpoint = Path(args.digger).resolve()
             maps = any(name in (checkpoint / "config.json").read_text() for name in ("images.heightmap", "images.surround"))
-            server = subprocess.Popen([sys.executable, str(HERE / "policy_server.py"), str(checkpoint), "--socket", socket],
+            server = subprocess.Popen([sys.executable, str(HERE / "policy_server.py"), str(checkpoint),
+                                       "--socket", socket, "--zero-band", str(args.zero_band)],
                                       stdout=open(out / "server.log", "w"), stderr=subprocess.STDOUT)
             while "ready" not in (out / "server.log").read_text():
                 if server.poll() is not None:
@@ -81,6 +83,8 @@ def run(args):
                    "--bags", str(out / "bags"), "--depth-out", str(out / "depth"), "--ir-width", "640",
                    "--sand-seed", str(args.seed), "--expert", "99", "--episodes", str(args.episodes),
                    "--bag-maps", "online" if maps else "offline"]
+        if args.soil_backend:
+            command += ["--soil-backend", args.soil_backend]
         started = time.monotonic()
         with open(out / "rooms.log", "w") as log:
             rooms = subprocess.Popen(command, cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT,
@@ -123,6 +127,9 @@ def main():
     parser.add_argument("--takeover", nargs="?", const="", metavar="JSON",
                         help="The expert takes over when the policy is stuck or carries an empty bucket (HG-DAgger data); "
                              "TAKEOVER in dig_test_rooms.py, changed by the values in JSON if given")
+    parser.add_argument("--zero-band", type=float, default=0.0, help="The policy's commands under this become 0, as in "
+                        "the robot's bundles (export_act_bundle.py)")
+    parser.add_argument("--soil-backend", help="The rooms' sand, see launch_3dgs.py; default: the simulator's own")
     parser.add_argument("--isaac-python", type=Path, default=ROOT.parents[1] / ".venv/bin/python")
     args = parser.parse_args()
     if not args.messy and "--messy" in sys.argv:

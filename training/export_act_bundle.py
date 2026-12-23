@@ -7,7 +7,8 @@ The bundle follows jetson-orin-nano-vla: the robot builds a TensorRT engine from
 unless the engine reproduces ``fixture.npz``, made here by the stock PyTorch policy from raw camera frames and the
 robot's own joint angles. kp-ros' tools/vla_live.py runs it (vla_act.py).
 
-Inside the graph: grey to three channels, normalisation, the policy, un-normalisation. Outside, in ``bundle.json``:
+Inside the graph: grey to three channels, normalisation, the policy, un-normalisation, and commands under --zero-band
+as an exact zero. Outside, in ``bundle.json``:
 which camera is which, the image size, the joint angle offsets and the command signs (ros2/sensors.py). The front height
 map goes in as the robot's signed millimetres; bundle.json says how they become grey (ros2/map_contract.py).
 Needs onnx, and onnxruntime to check the graph.
@@ -23,7 +24,7 @@ import av
 import numpy as np
 import torch
 from inputs import KEYS, SIZES, STATE, policy_image
-from policy_server import Policy
+from policy_server import Policy, quiet
 
 sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
 from heightmap_config import load_profile  # noqa: E402
@@ -37,7 +38,7 @@ MAPS = {"heightmap": "front_mm"}  # the policy's name, the robot's array
 class Graph(torch.nn.Module):
     def __init__(self, policy):
         super().__init__()
-        self.model, self.names = policy.policy.model, policy.images
+        self.model, self.names, self.zero_band = policy.policy.model, policy.images, policy.zero_band
         self.unit = 180 / np.pi if policy.native else 1.0  # the robot gives radians
         stats = {}
         for step in (*policy.before.steps, *policy.after.steps):
@@ -52,7 +53,7 @@ class Graph(torch.nn.Module):
         batch["observation.images"] = [
             (image.expand(-1, 3, -1, -1) - getattr(self, f"{n}_mean")) / (getattr(self, f"{n}_std") + 1e-8)
             for n, image in zip(self.names, images)]
-        return self.model(batch)[0] * (self.action_std + 1e-8) + self.action_mean
+        return quiet(self.model(batch)[0] * (self.action_std + 1e-8) + self.action_mean, self.zero_band)
 
 
 def take_maps(take, number, rows, wanted, maps):
@@ -97,8 +98,10 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--maps", type=Path, help="front maps one per frame, for takes without heightmaps.npz")
     parser.add_argument("--samples", type=int, default=15)
+    parser.add_argument("--zero-band", type=float, default=0.02, help="Commands under this become 0, see quiet() in "
+                        "policy_server.py (default: 0.02; 0 leaves them)")
     args = parser.parse_args()
-    policy = Policy(args.checkpoint)
+    policy = Policy(args.checkpoint, zero_band=args.zero_band)
     config = policy.policy.config
     if getattr(config, "direct_maps", False) or not set(policy.images) <= set(CAMERAS) | set(MAPS):
         parser.error(f"only camera and front map policies are supported, this one has {policy.images}")
@@ -156,7 +159,8 @@ def main():
                            "grey": {"limit_m": limit, "zero": 128, "span": 112, "unknown": 0}}
                           if n in MAPS else {"resize": "area"})} for n in policy.images},
         "state": {"joints": list(STATE), "unit": "rad", "offset": [float(offset[AXES.index(n)]) for n in STATE]},
-        "action": {"joints": list(AXES), "sign": [int(s) for s in sign], "clip": 1.0},
+        "action": {"joints": list(AXES), "sign": [int(s) for s in sign], "clip": 1.0,
+                   "zero_band": args.zero_band},
         "fixture": {"file": "fixture.npz", "samples": len(angles), "recording": args.recording.name,
                     "source": "PyTorch FP32 on the GPU", "max_abs": 0.005,
                     "export_max_abs": errors},
