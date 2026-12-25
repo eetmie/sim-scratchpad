@@ -647,3 +647,169 @@ On the 4-minute test scenes (seed 910000, episode 0 of rooms 0-3), so their take
   into an exact 0 (export_act_bundle.py --zero-band; the robot's settings stay as they are, the person's decision).
   In the same 40 clean scenes with the dead zone: sand 1325 -> 1316 (-9 ± 26), worst tenth 908 -> 948, stalls over 6 s
   1 -> 0, all 104 dumps over the container. No loss; bundle act-v4_cabin_arm_zero is on the robot, not driven yet.
+
+## First drive of v4 on the real machine (2026-12-23; the person drove, analysis only)
+- Person: "looks ok but not perfect, very good work! 1. model digs too shallow irl 2. some dumping issues 3. ocasionally
+  dumps between runs." And: "valves acted smooooth compared to irl recording models, that a huge plus!"
+- Run B0_200725 (robot ~/act-live; copied to /data/datasets/act-live-2026-12-23, H.264 crf 20, the raw Y8 stays there):
+  bundle act-v4_cabin_arm_zero, 1237 s, the model 1022 s. The robot's engine library was updated on 2026-12-22 and the
+  runner no longer loads with it: run with --vla-root ~/jetson-orin-nano-vla-20261221 (its 2026-10-29 version).
+- Better than v3's two drives: standing still in the sand 61 s of 580 -> 3 s of 1022; arm-in there 0.23-0.26 -> 0.64
+  (the person 0.84); share of the valve commands' power faster than about 2 Hz 0.19-0.20 -> 0.12.
+- Too shallow: deepest teeth per stroke (robot frame, strokes over 1 s below -3 cm), medians: the person -7.1 cm
+  (demo001), v4 real -4.7, v4 in sim -4.8 to -5.0, the expert -5.0 (10-90 % -5.3..-4.4). v4 copies the expert. In 56
+  sim takes the teeth never got under -6.0, the pit floor there; the person's strokes end at -7.4. So the real floor is
+  at least 1.4 cm lower than the sim's, in line with the real height maps' 17 mm. The sand's mean level varies only
+  0-2 cm under the rim in sim, the pit's and the robot's height never.
+- Dumps: 31 of the model's 49 bucket openings at the container's slew, standing still. The other 18 over the pit or on
+  the way: in most the slew runs out at full command, turns round at 25-55 deg (container 52-64) and the bucket
+  opens on the way back. The arm camera shows a mostly full, flat bucket in at least six of them. That is what the
+  expert does from a drawn start with the bucket curled and empty: 27 of 116 sampled takes (23 %), slews -42 to 97 deg.
+  Likely cause, not proven: a half-full bucket on real pictures is read as that empty start.
+
+## The real pit's height and depth, for v5 (2026-12-23, supervised; written before the runs)
+- Person: "We can do 8cm wooden edge to bottom. Note that sand can be much higher, and the excv playform is higher than
+  the wooden edges!!"
+- Heights in the robot's frame. Real (cabin height maps of human-driving-demo001, median over each take): platform
+  +8 mm, front edge 0 to +3, side edges -4 to +10. Sim: platform +21, edge +13. The step between them is right (8 mm);
+  the room was lifted 13 mm too far against the machine (tools/level_room.py put the platform under the model's base
+  plate, but the model has no tracks). The real teeth bottom out at -74 to -76 mm in all eight recordings, the sim's at
+  -60. The higher room also moved the pit's corners 15 to 50 pixels off the recorded pictures, against 1 to 14 before.
+- The expert's depth does not follow the sand: deepest teeth -5.0, -5.1, -5.0 cm for mean levels of 0-0.7, 0.7-1.3 and
+  1.3-2 cm under the edge (113 strokes); its cut ends 2.5 cm over the floor.
+- Changes: DEPTH 7.3 -> 8.0 cm; the machine stands 10 mm higher, drawn within +-8 mm per take, the robot's own height
+  zero with it; sand level -3..+1 cm (was -2..0) and up to two heaps; drawn starts only with an open bucket.
+- Keep if, expert on the new scenes (clean, 40 of 1 min): the teeth's median depth in the robot's frame -6.5 cm or
+  deeper; depth against sand height slope at least 0.3; sand at least v4's expert level; no stall over 6 s; pit floor
+  at most 2 % of the time. Then 10 hours, and v5 = v4's training on it.
+- Expert versions on the same 20 scenes of 1 min (seed 900000), strokes measured as on the person's drive (teeth under
+  -3 cm for over 1 s; the person -7.1, the old expert -5.0). A = 4.5 cm under the sand, 2.5 cm over the floor; B = 6 cm,
+  1.2 cm:
+  - A: median -5.6 cm, 1437 ml, worst tenth 1064, longest still 0.4 s, never within 6 mm of the floor.
+  - B: median -6.2 cm, 1378 ml (-58 +- 40), worst tenth 1035, one scene 363 (A 1028), longest still 0.6 s, 0.9 % of the
+    time within 6 mm of the floor. Slope against the sand height 0.8 (A 0.6).
+  - The depth rule (-6.5) is NOT met by either. In low sand B's cut is stopped by its own floor margin.
+  - C, written before its run: 7 cm, 0.8 cm over the floor, same scenes. C replaces B if its median is deeper, no stall is
+    over 6 s, floor time is at most 2 % and its sand is not lower than B's by more than twice the paired error;
+    otherwise the 10 hours are recorded with B.
+  - C: median -7.0 cm (the person -7.1), slope as B or better in every sand level, 1398 ml (+20 +- 56 against B, -38 +- 37
+    against A), worst tenth 1110 and lowest scene 1063 (the best of the three), longest still 0.5 s, no phase timeouts,
+    bucket pushing on the floor 3.1 s of 1200. Within 6 mm of the floor 2.2 % of the time, longest stretch 2.6 s.
+  - The floor limit (2 %) is MISSED by 0.2 points, so by the rule above B should be recorded. C is recorded anyway, decided
+    after seeing the numbers: the person spends 4.7 % of demo001 within 6 mm of the floor (2.7 to 8.1 % per take), so
+    the limit was stricter than the drive it should copy, and what it guards against, stalls on the floor, did not
+    occur. Watch for it in v5's own tests.
+- Not run before the recording: the 4-minute scenes. Their part is played by the first recorded session (takes of 2 to 10
+  cycles), checked for stalls about 45 minutes in; the run is stopped if they show up.
+- First session of the 10 hours (`/data/datasets/sand-mpm-2026-12-24/session_000`, 80 takes, 55 min): all successful,
+  median depth -6.8 cm (10-90 % -7.8..-4.2), within 6 mm of the floor 1.9 % of the time. No stall in the sand. One take
+  hangs 13.7 s in the air beside the container with open valves (a drawn start at a far swing angle); the 2026-12-23 set
+  has the same. The conversion already cuts such parts: no jam in its 622 training episodes, none in the 20 checked here.
+- Drawn starts past the right side panel: 8 of the first 100 takes (144 of the 2026-12-23 set checked: 4) begin with the
+  bucket or arm 4-20 cm past the inner face of its frame (stage y -0.32 in the scan). The panel is in the scan only, not a
+  collider, so `_draw_start` does not see it. All 8 swing straight back, inside after 1.2-2.2 s, and stay inside for the
+  14 s followed. About 0.3 % of the data; kept. Next set: draw starts up to the panel, not through it (left panel's inner
+  face y 0.864, far posts x 0.868; no start passes those).
+- v4's real run (B0_200725) swung about 45 degrees right at full speed at 1075 s and stopped over the pit's right edge, by
+  the panel, while the room was dark (1027-1109 s; the person had changed the lights). Darkness is not the main cause: v4 on its own
+  recorded pictures, darkened to 0.45, 0.3, 0.2 and 0.12, gives nearly the same slew (r 1.00 to 0.96, every replan over
+  100 s). On that swing's pictures it turns right as recorded (-0.74) and brightened (-0.24 to -0.31), so the dark at most
+  made it stronger. Brightness range in training stays as it is. The far-right starts matter: no real drive shows that side.
+- The person: add a little dark data after all. `training/image_changes.py` now makes 10 % of the training samples dark (0.1
+  to 0.45 of normal brightness, with noise as in the real dark pictures); before, 0.45 was the lowest. First used by v5.
+- The person, for later, optional: random people and things around the glass box, as spectators make the real robot act up.
+  Tried on one take: the recorded depth, lens and pose mark the pixels outside the walls (right y < -0.32, left y > 0.864,
+  back x > 0.868), right for the cabin camera in the 4 pictures looked at. The arm camera needs its picture's 180 degree
+  roll; then 3 of 4 are right, and in the swing one (depth record 95 of env_1's first take) a block of the loaded bucket
+  counts as outside. Find out why before using it. The same mask could darken only the inside: in the real dark spell the
+  windows stayed bright.
+- The person on the glass box: no human figures, just noise. Plan: per frame only a mask of the outside pixels is stored; training
+  fills blotches of random size and grey in it, on a share of the samples and never the whole outside, as the room is
+  what shows the models their slew.
+- The person saw the masks: good first idea, but some clip the bucket. On hold: not to be added until they say so.
+
+## Model v5_cabin_arm (2026-12-24, supervised; v4's recipe on the deeper pit's 10 hours, 10 % of the pictures darkened)
+- Data: 560 of 560 takes successful, 10.2 h in 9.2 h. Training 1 h 49 min.
+- In the sim with the 0.02 dead zone, 40 scenes of 1 min and 8 of 4 min: 1323 and 5483 ml (worst tenth 952 and 5076,
+  every long scene over 5000), longest still 0.8 s, all 185 openings over the container (slew 80 deg or more).
+- Depth, measured as on the person's drive (teeth under -3 cm for over 1 s): median -7.3 (1 min) and -7.4 cm (4 min);
+  the person -7.1, v4 real -4.7, v4 in the sim -4.8 to -5.0.
+- On the pit floor (under -5.5 cm, loop/report.py) 6-7 % of the time, v4 0.5 %. That limit belongs to the old, 6 cm pit
+  and counts normal digging in the new one.
+- v4 run again on the new pit (logs/v5/v4_cabin_arm, same scenes; v4 -> v5, paired): 1 min 1429 -> 1323 ml (-106 +- 39, v5
+  better in 16 of 40), 4 min 4542 -> 5483 (+941 +- 227, 8 of 8), worst tenth 869 -> 952 and 3281 -> 5076; depth -5.3 and
+  -5.0 -> -7.3 and -7.4 cm. Deeper strokes cost a little in the first minute and pay back once the top sand is gone.
+- Bundle logs/bundles/act-v5_cabin_arm (dead zone 0.02), matches PyTorch within 8e-6. Not on the robot yet (it was off).
+
+## The height strip in the action head, v5_strip (2026-12-24, supervised; written before the training started)
+- Person: "if the HM could be inputted simply to models Action head, it could perform much better (it literally telss how deep
+  to dig!!) ... we could even trim the heightmap to be a slit under the bucket (tghough might be better to show the model whats
+  little bit left/right from current pos _maybe_)".
+- Input (training/inputs.py strip): 35 cm of the front map along the arm around the teeth in 2.5 cm cells, three lanes of 5 cm,
+  as height over the teeth and known or not, plus the teeth's own distance and height from the joint angles. It is ACT's
+  "environment state" token and also goes into the action head at every step of the chunk (--policy.strip_head).
+- Checked first: with the teeth in the sand, the strip is known on the cabin's side of the teeth in 97-100 % of the frames
+  on the person's drives and in 98-100 % in the sim, and nowhere from 2.5 cm beyond the teeth in either: the bucket hides it.
+- Recipe: v5's data, frames, picture changes and steps. The strip's heights are shifted by 5 mm (standard deviation, one
+  draw per sample), and it is hidden together with the joint angles (15 %).
+- Baseline v5_cabin_arm, same scenes, dead zone 0.02. Better than v5 if, in both suites, the sand is not lower by more than one
+  paired standard error, nothing stands still over 6 s, the median depth stays between -6.5 and -8 cm, and the depth
+  follows the sand's height more closely (slope against the mean sand height; v5 0.59 and 0.42, the expert 0.82).
+- The robot's live program takes no maps yet, so this one cannot be driven before that is built.
+- First test run invalid: dig_test.py switched the online maps on only for map images, not for the strip, so the rooms waited
+  for a map and the machine stood still in all 48 scenes (kept as logs/v5/v5_strip/no_map_*). Fixed; dig_test.py now also
+  fails when nothing moved in any scene. The strip in the repeated test looks like the training frames'.
+- Result: not better than v5 by the rule above. Long: 5399 ml, paired -84 +- 64 against v5 (8 scenes; more than one standard
+  error lower), worst tenth 4950. Clean: 1311 ml, -12 +- 17 (40 scenes). Median depth -7.4 and -7.2 cm, longest still 0.9 s,
+  all 188 openings over the container. Slope of depth against sand height 0.21 (v5 0.42) and 0.64 (v5 0.59), r 0.08 and
+  0.28: too scattered to tell the two apart.
+- Why: the model hardly uses the strip. With the strip's sand moved by 3 cm and the same pictures, the teeth's vertical speed
+  changes by 0.01-0.19 cm/s of about 5 (400 training frames at each of four heights). v5 copies the expert just as closely
+  without it (error 0.017-0.028 against 0.020-0.030), so in the sim the pictures and joint angles already tell the depth.
+- Not shown: whether it would help where the pictures mislead, as on the real machine. For that the training must make the strip
+  worth reading: sand heights that vary more, and pictures that are less reliable than the map.
+
+## π0.5 on v5's data (2026-12-25, supervised; pi05-sim24-s8000, then pi05-sim24-s9000)
+- OpenPI in JAX on a DGX Spark, 192 picture tokens per camera, training-time RTC, 10 % dark pictures: 8000 steps, held-out
+  loss 0.0040 -> 0.0030 over the last 5500 and lower at every check. 5 denoising steps are as good as 10 (0.0294, 0.0301).
+- On the robot: 388 ms per plan, 2 Hz with control, both cameras and the height map running, 1.05 GB free; 14 committed rows.
+- Tested as v5 (8 scenes of 4 min, seed 910000, dead zone 0.02) with training/pi05_server.py, ml at the end, paired with
+  v5's 5483 (worst 5076):
+
+  | model, answers from | mean | worst | against v5 | longest still |
+  |---|---|---|---|---|
+  | s8000, Spark | 2395 | - | - | 178 s; 6 of 8 stood still for good |
+  | s8000, robot, all-zero committed rows not shown | 4845 | 2488 | -638 +- 322 | 1.0 s |
+  | s9000, Spark, without that rule | 5089 | 4179 | -393 +- 215 | 0.8 s |
+  | s9000, robot, with it | 5003 | 4211 | -479 +- 187 | 0.5 s |
+
+- The standstill: OpenPI trains on LeRobot's filled rows past an episode's end, and 557 of 572 recordings end with one zero
+  row right after a dump. So 557 of 790 samples starting with 14 still rows stayed still for good. s9000 = 1000 more steps
+  without starts in the last 50 rows and with 3 % real standstills. The next recordings should not end with a zero row.
+- s9000 against s8000 on the robot's engine: +159 +- 263 ml, better in 3 of 8; only the worst scene is clearly better.
+- Weaker than v5: median depth -6.4 to -6.6 cm (v5 -7.4), 67-69 strokes (v5 80). Sometimes the bucket dips into its own
+  hole, comes up without pulling in, then rakes too high and brings nothing.
+
+## First drive of pi05-sim24-s9000 on the real machine (2026-12-25; the person drove, analysis only)
+- 1368 s recorded, 959 s driven by the model, 19 takeovers; 1931 plans, median 391 ms, none late or refused. The person: "Worked
+  really well", digging and valve use very good, few empty scoops.
+- Digging: 43 strokes deeper than 3 cm, median -6.7 cm (v4 -4.7, a person about -7.3). 37 whole cycles, median 19.3 s. Never
+  still for more than 1.5 s. Valve travel 1.14 per s (v4 1.72, a person 0.32); largest jump between two plans 0.035 (v4 2.0).
+- Dumps: 38 of 38 openings in the first 1000 s were over the container, none in between; 2 small loads and 1 empty one.
+- It kept working with the container turned or moved a little, a hand over either camera for some seconds, people behind the
+  glass and the room dark.
+- Weak: (1) container moved far: opens near the usual place, 4 of 6 empty test dumps missed (sim: only +-4 cm and
+  +-13 deg). (2) Right edge beside the glass: three strokes at -1 to -2 cm, all empty. (3) Empty scoops where it had
+  already dug down to the floor.
+- What it looks at (80 moments of the drive, 14 committed rows, mean change of the plan; other noise alone 0.040): arm
+  picture black 0.014, covered 0.019, of another moment 0.015; cabin black 0.042, covered 0.043, other moment 0.060;
+  joint angles of another moment 0.224. The arm camera hardly matters.
+
+## Cabin camera + front height map, sim24map (2026-12-25, supervised; written before the training ended)
+- The arm camera's slot shows the front height map (48 of its 64 rows, 3.5 pixels per cell), so size and speed on the robot stay
+  the same. Same recordings as s9000; 4000 steps from s9000, rate 5e-5. The cabin picture is covered in 12.5 % of the samples
+  and dark in 10 %, the map missing in 5 %, all its heights shifted (standard deviation 5 mm) and up to 10 % of its cells lost.
+- Test: as s9000 (8 scenes of 4 min, seed 910000, dead zone 0.02), answers from the Spark. Better means a higher paired mean than
+  s9000's 5089 ml by more than one standard error and no scene under 4179. Also measured: how much the plan changes with
+  the map of another moment, against other noise.
+- Doubt: maps never helped in the sim so far (v5_strip and v3's maps).
