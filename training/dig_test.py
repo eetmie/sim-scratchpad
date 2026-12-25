@@ -71,8 +71,9 @@ def run(args):
     try:
         if not expert:
             checkpoint = Path(args.digger).resolve()
-            maps = any(name in (checkpoint / "config.json").read_text() for name in ("images.heightmap", "images.surround"))
-            server = subprocess.Popen([sys.executable, str(HERE / "policy_server.py"), str(checkpoint),
+            maps = any(name in (checkpoint / "config.json").read_text()
+                       for name in ("images.heightmap", "images.surround", "observation.environment_state"))
+            server = subprocess.Popen([sys.executable, str(HERE / args.server), str(checkpoint),
                                        "--socket", socket, "--zero-band", str(args.zero_band)],
                                       stdout=open(out / "server.log", "w"), stderr=subprocess.STDOUT)
             while "ready" not in (out / "server.log").read_text():
@@ -108,6 +109,8 @@ def run(args):
           f"mean {np.mean([r['container_ml'] for r in results.values()] or [0]):.0f} ml")
     if code or len(results) != args.envs * args.episodes:
         sys.exit(f"The rooms ended with code {code}; see {out}/rooms.log and bags/env_*.log")
+    if all(r["longest_still_s"] >= args.seconds for r in results.values()):
+        sys.exit("The machine never moved in any scene: the policy was not asked, or answered only zeros")
 
 
 def main():
@@ -129,6 +132,7 @@ def main():
                              "TAKEOVER in dig_test_rooms.py, changed by the values in JSON if given")
     parser.add_argument("--zero-band", type=float, default=0.0, help="The policy's commands under this become 0, as in "
                         "the robot's bundles (export_act_bundle.py)")
+    parser.add_argument("--server", default="policy_server.py", help="The program that answers for the digger")
     parser.add_argument("--soil-backend", help="The rooms' sand, see launch_3dgs.py; default: the simulator's own")
     parser.add_argument("--isaac-python", type=Path, default=ROOT.parents[1] / ".venv/bin/python")
     args = parser.parse_args()
