@@ -195,11 +195,22 @@ class RobotPolicy:
         return self.mapper.FastDEM(fastdem_binary(path, repo=self.repo), self.config)
 
 
+def machine_height(stage):
+    """How high the machine's root is placed in the stage [m]."""
+    from pxr import UsdGeom
+
+    prim = stage.GetPrimAtPath("/World/excavator_bucket") if stage is not None else None
+    if not prim:
+        return 0.0
+    return float(np.asarray(UsdGeom.Xformable(prim).GetLocalTransformation())[3, 2])
+
+
 class UsdRobotPose:
     """Translate live USD poses to the robot's level frame and FK status contract."""
 
     def __init__(self, stage, repo, ground_z, *, tip=None):
         self.stage, self.ground_z = stage, ground_z
+        self.rest = machine_height(stage)
         if tip is None:
             import yaml
 
@@ -208,6 +219,11 @@ class UsdRobotPose:
         self.tip = np.asarray(tip, dtype=float)
         if self.tip.shape != (3,) or not np.isfinite(self.tip).all():
             raise ValueError("Tool tip must contain three finite coordinates in metres")
+
+    def level(self):
+        """The robot's height zero in the stage [m]. It belongs to the robot, so it follows a machine placed higher;
+        with a ``map_base`` the machine rocks on its tracks instead, and the zero stays."""
+        return self.ground_z + machine_height(self.stage) - self.rest
 
     def sample(self, camera_poses, *, map_base=None):
         from scipy.spatial.transform import Rotation
@@ -223,14 +239,15 @@ class UsdRobotPose:
         base = world.pop("lower_carriage")
         # A floating robot can translate as it rocks on its tracks. Register all
         # exposures in one level grid while retaining the actual link and camera poses.
+        ground = self.level()
         if map_base is not None:
-            base = map_base
+            base, ground = map_base, self.ground_z
         base_quaternion = Rotation.from_matrix(base[:3, :3]).as_quat(scalar_first=True)
         yaw = 2 * np.arctan2(base_quaternion[3], base_quaternion[0])
         c, s = np.cos(yaw), np.sin(yaw)
         stage_to_native = np.eye(4)
         stage_to_native[:3, :3] = [[c, s, 0], [-s, c, 0], [0, 0, 1]]
-        stage_to_native[:3, 3] = -stage_to_native[:3, :3] @ [base[0, 3], base[1, 3], self.ground_z]
+        stage_to_native[:3, 3] = -stage_to_native[:3, :3] @ [base[0, 3], base[1, 3], ground]
         links = np.stack([stage_to_native @ matrix for matrix in world.values()])
         quaternions = Rotation.from_matrix(links[:, :3, :3]).as_quat(scalar_first=True)
         # Match the controller's swing/twist extraction; Euler heading includes a tilt-dependent yaw error.

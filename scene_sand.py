@@ -21,7 +21,7 @@ RIM_PLANE = np.array((0.0, 0.0, -0.0116864))
 ROOM_FLOOR_PLANE = np.array((0.0, 0.0, -0.0796436))
 MAT_BOUNDS = np.array(((-0.35, -0.80), (1.10, 0.92)))
 MAT_THICKNESS = 0.02
-DEPTH = 0.073
+DEPTH = 0.080  # edge to floor, measured by hand 2026-12-23
 RIM_WIDTH = 0.010  # Wooden border in the scan fit.
 OVERLAP = 0.0015
 MAX_FRAME_DT = 0.25
@@ -173,7 +173,7 @@ def configure_grains(stage, grains):
 
 
 def build(stage, texture_asset_path):
-    """Author an open, 7.3 cm deep collider and a textured initial fill; do not save the stage."""
+    """Author an open, 8 cm deep collider and a textured initial fill; do not save the stage."""
     from sand_texture import create_sand_material
 
     pit = UsdGeom.Xform.Define(stage, PIT_PATH)

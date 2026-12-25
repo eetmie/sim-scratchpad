@@ -160,6 +160,7 @@ STAGES = {"raise": "transit", "swing back": "transit", "reach": "transit", "appr
           "penetrate": "dig", "scoop": "dig", "ease": "dig", "curl": "dig", "lift": "dig"}  # the rest: "carry"
 # Drawn starts: bucket and arm this high over the rim where they are over the pit [m], above any heap.
 START_OVER_RIM = 0.22
+START_OPEN = math.radians(60)  # and the bucket at least this far from curled shut
 
 # Per-episode ranges: (low, high) drawn uniformly.
 RANGES = {
@@ -167,6 +168,9 @@ RANGES = {
     "machine_shift_x_m": (-0.10, 0.025),
     "machine_shift_y_m": (-0.07, 0.07),
     "machine_yaw_deg": (-6.0, 6.0),
+    # Up from where the stage has it: the real machine's tracks lift it about 10 mm higher over the pit's edge than the
+    # model, which has none (LEDGER.md, 2026-12-23). Varied so that a cut is as deep as the sand asks, not one habit.
+    "machine_shift_z_m": (0.002, 0.018),
     "container_shift_m": (-0.04, 0.04),
     "container_yaw_deg": (-15.0, 15.0),
     # Times the authored intensity. Around 2, as sand reflects more infrared than visible light: in the real cabin
@@ -273,7 +277,7 @@ class AutoDig:
     corner_clear = None  # (from, to, next phase name) -> whether that straight joint path clears the scene
     _arm_in = _curl = 1.0  # command signs that pull the arm in and curl the bucket; __init__ reads them off the cut
 
-    def __init__(self, rig, surface=None, *, azimuth=None, far=None, reach=0.09, depth=0.045, floor_clearance=0.025,
+    def __init__(self, rig, surface=None, *, azimuth=None, far=None, reach=0.09, depth=0.07, floor_clearance=0.008,
                  swing_deg=28.0, dump=None, carry_above=0.06, start=None, transit=None):
         """``surface(xy)`` gives the sand height; ``depth`` is the deepest cut below it [m].
 
@@ -880,7 +884,7 @@ class DigExpert:
         # Each range alone is reachable, but a machine moved back and away with the container pushed out is not:
         # draw the two placements again until the pour is within the arm's comfortable reach.
         for _ in range(100):
-            machine = (draw["machine_shift_x_m"], draw["machine_shift_y_m"], 0.0)
+            machine = (draw["machine_shift_x_m"], draw["machine_shift_y_m"], draw["machine_shift_z_m"])
             container = (*self.rng.uniform(*RANGES["container_shift_m"], 2), 0.0)
             self._place(MACHINE, machine, draw["machine_yaw_deg"])
             self._place(CONTAINER, container, draw["container_yaw_deg"])
@@ -900,7 +904,7 @@ class DigExpert:
             contact.obstacles = WorldColliders(self.stage)
         self.worker.delay, self.worker.noise = draw["command_delay_ticks"], draw["command_noise"]
         self.sampled = {"scene": {
-            "machine_shift_m": np.round(machine[:2], 3).tolist(), "machine_yaw_deg": round(draw["machine_yaw_deg"], 2),
+            "machine_shift_m": np.round(machine, 4).tolist(), "machine_yaw_deg": round(draw["machine_yaw_deg"], 2),
             "container_shift_m": np.round(container[:2], 3).tolist(),
             "container_yaw_deg": round(draw["container_yaw_deg"], 2), "lights": lights,
             "command_delay_ms": draw["command_delay_ticks"] * 10, "command_noise": round(draw["command_noise"], 4),
@@ -908,9 +912,9 @@ class DigExpert:
         self._draw_start()
 
     def vary(self, starts=0.0, empties=0.0):
-        """For collection: the share of episodes that start in a drawn pose, half of them with the bucket curled and
-        empty. Episodes are then kept by segment (see _mark). Loads that vanished on the way (``empties``) showed the
-        empty-bucket check, which is off."""
+        """For collection: the share of episodes that start in a drawn pose, always with the bucket open. Episodes are
+        then kept by segment (see _mark). Loads that vanished on the way (``empties``) showed the empty-bucket check,
+        which is off."""
         if empties:
             raise ValueError("vanishing loads belong to the empty-bucket check, which is off since 2026-12-21")
         self.starts, self.collecting = float(starts), True
@@ -926,15 +930,15 @@ class DigExpert:
         if not self.starts or self.extra.random() >= self.starts or motion.contact is None:
             return
         low, high = self.rig.limits[1:, 0] + JOINT_MARGIN, self.rig.limits[1:, 1] - JOINT_MARGIN
-        curled = bool(self.extra.random() < 0.5)
+        # Never curled: a curled empty bucket on its way showed "turn back and open it", and on the real machine v4 did
+        # that with full buckets in 18 of 49 swings (2026-12-23).
+        high[2] = self.rig.limits[3, 1] - START_OPEN
         base = self.rig.base[:3, 3]
         towards = container_top(self.stage)[0] - base[:2]
         bin_at = math.degrees(math.atan2(towards[1], towards[0]))
         headings = sorted((-40.0, 40.0, bin_at + math.copysign(10, bin_at)))
         for _ in range(400):
             q = np.array((self.home[0] + self.extra.uniform(-math.pi, math.pi), *self.extra.uniform(low, high)))
-            if curled:
-                q[3] = self.rig.limits[3, 1] - self.extra.uniform(CURL_SHORT, math.radians(25))
             matrix = self.rig.world_transforms(q)[BUCKET_PATH]
             teeth = matrix[:3, :3] @ CUT_EDGE + matrix[:3, 3] - base
             if not headings[0] <= math.degrees(math.atan2(teeth[1], teeth[0])) <= headings[-1]:
@@ -947,7 +951,7 @@ class DigExpert:
                    for world, basin in points):
                 continue
             motion.initial = q
-            self.sampled["scene"]["start"] = {"curled": curled, "joints_deg": np.degrees(q).round(1).tolist()}
+            self.sampled["scene"]["start"] = {"joints_deg": np.degrees(q).round(1).tolist()}
             return
 
     def load_ml(self):

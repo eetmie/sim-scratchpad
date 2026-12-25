@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 from heightmap_config import load_profile as load_profile
 from heightmap_config import reduced_depth_sensor
-from robot_mapping import STREAMS, RobotPolicy, UsdRobotPose, fastdem_binary, millimetres
+from robot_mapping import STREAMS, RobotPolicy, UsdRobotPose, fastdem_binary, machine_height, millimetres
 
 ROOT = Path(__file__).resolve().parent
 UNKNOWN_MM = np.int16(-32768)
@@ -201,7 +201,7 @@ class DepthMapping:
         self.out = out
         self.profile = load_profile(dataset, session, config=config)
         ground_z = self.profile["ground_z_stage_m"] if ground_z is None else ground_z
-        self.ground_z = ground_z
+        self.ground_z, self.machine_rest = ground_z, machine_height(stage)
         self.profile["sensors"] = {
             name: reduced_depth_sensor(sensor, depth_divisor) for name, sensor in self.profile["sensors"].items()
         }
@@ -476,15 +476,17 @@ class DepthMapping:
         if self.base_anchor is not None and not np.allclose(base, self.base_anchor, atol=1e-5):
             self._reset_mapper()
         self.base_anchor = base.copy()
-        front_points = level_points(points, cabin[:3, 3], np.arctan2(cabin[1, 0], cabin[0, 0]), self.ground_z)
-        base_points = level_points(points, base[:3, 3], np.arctan2(base[1, 0], base[0, 0]), self.ground_z)
+        rise = machine_height(self.stage) - self.machine_rest if self.map_base is None else 0.0
+        ground_z = self.ground_z + rise  # the height zero is the robot's: it follows a machine placed higher
+        front_points = level_points(points, cabin[:3, 3], np.arctan2(cabin[1, 0], cabin[0, 0]), ground_z)
+        base_points = level_points(points, base[:3, 3], np.arctan2(base[1, 0], base[0, 0]), ground_z)
         stamp = time.monotonic() - self.started
         arrays.update(self.mapper.update(front_points, base_points, stamp))
         arrays.update(points_world_m=points.astype(np.float32), stamp_s=np.array(stamp))
         arrays.update(self.capture_clock)
         arrays.update(
-            front_to_world=level_pose(cabin[:3, 3], np.arctan2(cabin[1, 0], cabin[0, 0]), self.ground_z),
-            surround_to_world=level_pose(base[:3, 3], np.arctan2(base[1, 0], base[0, 0]), self.ground_z),
+            front_to_world=level_pose(cabin[:3, 3], np.arctan2(cabin[1, 0], cabin[0, 0]), ground_z),
+            surround_to_world=level_pose(base[:3, 3], np.arctan2(base[1, 0], base[0, 0]), ground_z),
         )
         self.latest = arrays
         self.diagnostics = diagnostics

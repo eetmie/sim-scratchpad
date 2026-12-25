@@ -28,7 +28,7 @@
       "min_soil_speed": [0.4, 0.7]
     },
     "terrain": {
-      "level": [-0.02, 0.0],
+      "level": [-0.03, 0.01],
       "roughness": [0.0, 0.004],
       "roughness_scale": [0.02, 0.08],
       "tilt": [0.0, 0.05],
@@ -40,7 +40,7 @@
       "hole_radius": [0.05, 0.14],
       "elongation": [1.0, 3.5],
       "flat": [0.0, 0.6],
-      "heaps": [0, 1],
+      "heaps": [0, 2],
       "heap_height": [0.08, 0.16],
       "heap_radius": [0.15, 0.25]
     }

@@ -27,7 +27,7 @@ def test_resting_pit_weighs_its_sand_and_keeps_its_volume(monkeypatch):
     substep = 1 / 60 / max(1, round(1 / 60 / soil_mpm.SUBSTEP))
     from scene_sand import DEPTH, PIT_SIZE
 
-    assert soil.volume() == pytest.approx(PIT_SIZE.prod() * DEPTH, rel=0.04)  # to the rim: ten 7.5 mm layers in 73 mm
+    assert soil.volume() == pytest.approx(PIT_SIZE.prod() * DEPTH, rel=0.045)  # eleven 7.5 mm layers in 80 mm
     weight = soil.volume() * 1500.0 * 9.81
     assert total.numpy()[0, 2] / substep == pytest.approx(-weight, rel=0.1)  # the sand presses down on its floor
     assert np.isclose(soil.volume(), soil.initial_volume)

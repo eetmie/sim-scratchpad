@@ -20,7 +20,7 @@
   ],
   "method": "Robust rectangle classifier on deleted vs retained original sand Gaussians at the rim height",
   "overlap_m": 0.0015,
-  "depth_m": 0.073,
+  "depth_m": 0.08,
   "surface_points": 87289,
   "removed_misclassified": 439,
   "retained_misclassified": 384,
@@ -153,5 +153,6 @@
       -0.014878385337558447,
       -0.08865694398865069
     ]
-  }
+  },
+  "depth_source": "Measured by hand on the real pit, edge to floor, 2026-12-23; 0.073 before"
 }
