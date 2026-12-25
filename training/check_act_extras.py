@@ -14,11 +14,12 @@ import torch
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
 from configuration_act_extras import ACTExtrasConfig  # noqa: E402
-from inputs import PREFIX, SIZES, VARIANTS, policy_image  # noqa: E402
+from inputs import (  # noqa: E402
+    LANES, OFFSETS, PREFIX, SIZES, STRIP, STRIP_SIZE, VARIANTS, policy_image, strip, teeth)
 from lerobot.configs.types import FeatureType, PolicyFeature  # noqa: E402
 from modeling_act_extras import ACTExtrasPolicy, MapPatches  # noqa: E402
 
-FRAMES = HERE.parent / "logs/frames/sand_splat_01"
+FRAMES = HERE.parent / "logs/frames/sand-mpm-2026-12-24"
 MAP_RUN = HERE.parent / "logs/act/cabin_current/checkpoints/last/pretrained_model_ema"  # its saved preprocessor
 IMAGENET = torch.tensor((0.485, 0.456, 0.406))[:, None, None], torch.tensor((0.229, 0.224, 0.225))[:, None, None]
 
@@ -50,6 +51,9 @@ def check_map_decoding():
 
 
 def check_saved_preprocessor():
+    if not MAP_RUN.exists():
+        print(f"saved preprocessor: NOT CHECKED, no trained map model in {MAP_RUN}")
+        return
     from policy_server import Policy
 
     policy = Policy(MAP_RUN)
@@ -62,7 +66,10 @@ def check_saved_preprocessor():
 
 
 def config(variant, **options):
-    features = {PREFIX + name: PolicyFeature(FeatureType.VISUAL, (3, *SIZES[name])) for name in VARIANTS[variant]}
+    features = {PREFIX + name: PolicyFeature(FeatureType.VISUAL, (3, *SIZES[name]))
+                for name in VARIANTS[variant] if name != "strip"}
+    if "strip" in VARIANTS[variant]:
+        features[STRIP] = PolicyFeature(FeatureType.ENV, (STRIP_SIZE,))
     features["observation.state"] = PolicyFeature(FeatureType.STATE, (3,))
     return ACTExtrasConfig(input_features=features, output_features={"action": PolicyFeature(FeatureType.ACTION, (4,))},
                            device="cpu", pretrained_backbone_weights=None, **options)
@@ -120,7 +127,37 @@ def check_off_is_plain():
     print("options off: identical to plain ACT")
 
 
+def check_strip():
+    joints = np.array((40.0, -20.0, 80.0, -30.0))
+    reach, height = teeth(joints)
+    grey, ground = np.zeros((64, 64), np.uint8), 128 + round((height + 0.05) * 112 / 0.12)
+    grey[:] = ground  # flat sand 5 cm over the teeth
+    row = int((0.9 - (reach + OFFSETS[3])) / 0.0125)
+    grey[row - 3:row + 3, LANES[2]] = 0  # nothing known there in the right lane
+    over, known = strip(grey, joints)[:-2].reshape(2, len(LANES), len(OFFSETS))
+    assert not known[2, 3] and over[2, 3] == 0 and known[:2].all() and known[2, 6:].all()
+    assert np.abs(over[known > 0] - 0.5).max() < 0.01, "5 cm over the teeth is 0.5"
+    assert np.allclose(strip(grey, joints, 0.01)[:-2].reshape(2, 3, -1)[0][known > 0], over[known > 0] + 0.1)
+    cfg = config("cabin_arm_strip", strip_head=True, hide_joints=0.5)
+    torch.manual_seed(0)
+    policy, batch = ACTExtrasPolicy(cfg), batch_for(cfg, 8)
+    plain = ACTExtrasPolicy(config("cabin_arm_strip"))
+    plain.load_state_dict({k.replace("action_head.head", "action_head"): v for k, v in policy.state_dict().items()
+                           if "action_head.read" not in k and "action_head.join" not in k and "hidden" not in k})
+    with torch.no_grad():
+        chunks = [p.eval().predict_action_chunk(dict(batch)) for p in (plain, policy)]
+        assert torch.equal(*chunks), "the added part is not zero at first"
+    policy.train()
+    policy.forward(dict(batch))[0].backward()
+    hidden = policy.model.encoder_robot_state_input_proj.hide[:, 0]
+    assert 0 < hidden.sum() < 8 and not policy.model.action_head.strip[hidden].any(), "hidden joints, strip left"
+    assert torch.equal(policy.model.action_head.strip[~hidden], batch[STRIP][~hidden])
+    assert policy.model.action_head.join[-1].weight.grad.abs().sum() > 0
+    print("strip: heights over the teeth right, the head starts as plain ACT, learns, and hides it with the joints")
+
+
 if __name__ == "__main__":
+    check_strip()
     check_map_decoding()
     check_saved_preprocessor()
     check_policy()

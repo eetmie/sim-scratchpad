@@ -7,7 +7,9 @@ import numpy as np
 import pyarrow.parquet as pq
 import torch
 from image_changes import change_images
-from inputs import KEYS, PREFIX, SIZES, STATE, policy_image, policy_state
+from inputs import KEYS, PREFIX, SIZES, STATE, STRIP, STRIP_SIZE, policy_image, policy_state, strip
+
+MAP_ERROR = 0.005  # [m], standard deviation of the height map against the teeth, one draw per sample
 
 
 def variant_metadata(meta, images):
@@ -17,7 +19,11 @@ def variant_metadata(meta, images):
     for key in [key for key in features if key.startswith(PREFIX)]:
         del features[key]
         stats.pop(key, None)
+    if "strip" in images:
+        features[STRIP], stats[STRIP] = {"dtype": "float32", "shape": (STRIP_SIZE,), "names": None}, {}
     for name in images:
+        if name == "strip":
+            continue
         key = PREFIX + KEYS[name]
         features[key], stats[key] = {"dtype": "video", "shape": (*SIZES[name], 3),
                                      "names": ["height", "width", "channels"]}, {}
@@ -57,7 +63,8 @@ class FrameDataset(torch.utils.data.Dataset):
     absolute_to_relative_idx = None
 
     def __init__(self, meta, frames, images, episodes, chunk, stride=None, change=False):
-        self.meta, self.images, self.episodes, self.chunk = meta, tuple(images), list(episodes), chunk
+        self.meta, self.episodes, self.chunk = meta, list(episodes), chunk
+        self.images, self.strip = tuple(name for name in images if name != "strip"), "strip" in images
         self.folder, self.change = Path(frames), change
         self.description, self.parts = frame_parts(self.folder)
         table = pq.ParquetDataset(sorted((Path(meta.root) / "data").glob("*/*.parquet"))).read(
@@ -72,7 +79,7 @@ class FrameDataset(torch.utils.data.Dataset):
                                     ).reshape(joints.shape)
         elif any("state" in d for _, d in self.parts):
             raise ValueError("Some of the joined frames have noisy joint angles and some have none")
-        self.state = policy_state(joints)
+        self.joints, self.state = joints, policy_state(joints)
         self.action = np.stack(table["action"].to_numpy()).astype(np.float32)
         first = np.asarray(meta.episodes["dataset_from_index"])
         self.end = np.zeros(meta.total_frames, dtype=np.int64)  # one past the last frame of each frame's episode
@@ -94,14 +101,19 @@ class FrameDataset(torch.utils.data.Dataset):
         if self.arrays is None:
             self.arrays = {name: Joined([
                 np.memmap(folder / d["images"][name]["file"], np.uint8, "r", shape=tuple(d["images"][name]["shape"]))
-                for folder, d in self.parts]) for name in self.images}
+                for folder, d in self.parts]) for name in (*self.images, *["heightmap"] * self.strip)}
         frame = int(item if self.indices is None else self.indices[item])
         steps = np.arange(frame, frame + self.chunk)
         padded = steps >= self.end[frame]
         images = {name: np.asarray(self.arrays[name][frame]) for name in self.images}
+        extra, shift = {}, 0.0
         if self.change:
             images = change_images(images, np.random.default_rng(int(torch.randint(2**62, ()))))
-        return {**{PREFIX + KEYS[name]: torch.from_numpy(policy_image(name, image)) for name, image in images.items()},
+            shift = MAP_ERROR * float(torch.randn(()))
+        if self.strip:
+            extra[STRIP] = torch.from_numpy(strip(self.arrays["heightmap"][frame], self.joints[frame], shift))
+        return {**extra,
+                **{PREFIX + KEYS[name]: torch.from_numpy(policy_image(name, image)) for name, image in images.items()},
                 "observation.state": torch.from_numpy(self.state[frame].copy()),
                 "action": torch.from_numpy(self.action[np.minimum(steps, self.end[frame] - 1)]),
                 "action_is_pad": torch.from_numpy(padded)}

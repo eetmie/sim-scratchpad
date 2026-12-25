@@ -13,7 +13,7 @@ os.environ["HF_HUB_OFFLINE"] = "1"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
-from inputs import NAMES, PREFIX, policy_image, policy_state  # noqa: E402
+from inputs import NAMES, PREFIX, STRIP, policy_image, policy_state, strip  # noqa: E402
 
 sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
 from robot_dataset import urdf_radians  # noqa: E402
@@ -50,11 +50,16 @@ class Policy:
         self.native = set(names) <= set(NAMES)
         self.images = [NAMES[name] for name in names] if self.native else names
         self.keys = dict(zip(self.images, self.policy.config.image_features))
+        self.strip = bool(self.policy.config.env_state_feature)
+        if self.strip:
+            self.images.append("heightmap")  # the rooms send it; the policy gets the strip
         self.before, self.after = make_pre_post_processors(self.policy.config, pretrained_path=str(checkpoint))
 
     def batch(self, images, joints):
         batch = {self.keys[name]: torch.from_numpy(policy_image(name, images[name])).float()[None] / 255
-                 for name in self.images}
+                 for name in self.keys}
+        if self.strip:
+            batch[STRIP] = torch.from_numpy(strip(images["heightmap"], joints))[None]
         joints = joints if self.native else urdf_radians(joints)
         batch["observation.state"] = torch.from_numpy(policy_state(joints).copy())[None]
         return self.before(batch)

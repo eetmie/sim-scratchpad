@@ -13,3 +13,4 @@ class ACTExtrasConfig(ACTConfig):
     n_registers: int = 0  # learned tokens that belong to no image cell
     hide_joints: float = 0.0  # share of the training samples whose joint angles the model does not get
     direct_maps: bool = False  # height maps become tokens of relative heights instead of going through the ResNet
+    strip_head: bool = False  # the action head also gets the front map's strip around the teeth (inputs.strip)

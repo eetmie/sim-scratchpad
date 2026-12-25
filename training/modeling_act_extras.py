@@ -12,6 +12,10 @@ direct_maps: a height map is no photo, and an ImageNet ResNet need not be the ri
 maps skip it: the 64 x 64 grid of heights, minus the mean of its known cells (a real map is trustworthy in relative,
 not absolute height), is cut into 8 x 8 patches, and a small network learnt from scratch turns each patch's heights and
 known-flags into one token. That gives 8 x 8 tokens per map, as many as the ResNet gave the 256-pixel map image.
+
+strip_head: the strip of the front map around the teeth (inputs.strip) says how deep they are in the sand. ACT makes one
+encoder token among hundreds of it; with this option the action head gets it too, at every step of the chunk. The added
+part starts at zero. Samples whose joint angles are hidden lose the strip as well: it is laid out around the teeth.
 """
 
 import einops
@@ -43,8 +47,25 @@ class HidingLinear(torch.nn.Linear):
         token = super().forward(x)
         if not self.training:
             return token
-        hide = torch.rand(len(x), 1, device=x.device) < self.share
-        return torch.where(hide, self.hidden.to(token.dtype), token)
+        self.hide = torch.rand(len(x), 1, device=x.device) < self.share
+        return torch.where(self.hide, self.hidden.to(token.dtype), token)
+
+
+class StripHead(torch.nn.Module):
+    """The action head, on the decoder's output plus what a small network makes of it and the strip together."""
+
+    def __init__(self, head, size, width):
+        super().__init__()
+        self.head, self.strip = head, None
+        self.read = torch.nn.Sequential(torch.nn.Linear(size, width), torch.nn.GELU(), torch.nn.Linear(width, width))
+        self.join = torch.nn.Sequential(
+            torch.nn.Linear(2 * width, width), torch.nn.GELU(), torch.nn.Linear(width, width))
+        torch.nn.init.zeros_(self.join[-1].weight)
+        torch.nn.init.zeros_(self.join[-1].bias)
+
+    def forward(self, x):
+        strip = self.read(self.strip)[:, None].expand(-1, x.shape[1], -1).to(x.dtype)
+        return self.head(x + self.join(torch.cat((x, strip), dim=-1)))
 
 
 class MapPatches(torch.nn.Module):
@@ -101,6 +122,21 @@ class ACTExtrasPolicy(ACTPolicy):
             joints = self.model.encoder_robot_state_input_proj
             joints.__class__, joints.share = HidingLinear, config.hide_joints
             joints.hidden = torch.nn.Parameter(torch.zeros(config.dim_model))
+        if config.strip_head:
+            if not config.env_state_feature:
+                raise ValueError("strip_head needs the strip among the inputs")
+            head = StripHead(self.model.action_head, config.env_state_feature.shape[0], config.dim_model)
+            self.model.action_head = head
+            joints = self.model.encoder_robot_state_input_proj
+
+            def keep(layer, inputs):  # ACT embeds the joint angles first, then the strip
+                strip = inputs[0]
+                if self.training and config.hide_joints:
+                    strip = torch.where(joints.hide, 0, strip)
+                head.strip = strip
+                return (strip,)
+
+            self.model.encoder_env_state_input_proj.register_forward_pre_hook(keep)
         if config.direct_maps:
             is_map = [NAMES.get(name := key.removeprefix(PREFIX), name) in MAPS for key in config.image_features]
             if not any(is_map):
