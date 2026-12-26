@@ -63,7 +63,7 @@ def run(args):
     settings = {"digger": args.digger, "out": str(out), "socket": socket, "seconds": args.seconds,
                 "execute": args.execute, "seed": args.seed, "envs": args.envs, "episodes": args.episodes,
                 "messy": args.messy, "empty_bucket": args.empty_bucket, "soil_backend": args.soil_backend,
-                "zero_band": args.zero_band,
+                "zero_band": args.zero_band, "varied": args.varied,
                 "takeover": None if args.takeover is None else json.loads(Path(args.takeover).read_text()) if args.takeover else {}}
     server = None
     maps = False
@@ -86,6 +86,9 @@ def run(args):
                    "--bag-maps", "online" if maps else "offline"]
         if args.soil_backend:
             command += ["--soil-backend", args.soil_backend]
+        if args.varied:
+            command += ["--expert-variety", '{"wide": true, "clean": true}',
+                        "--sand-config", str(ROOT / "config/sand_varied.json")]
         started = time.monotonic()
         with open(out / "rooms.log", "w") as log:
             rooms = subprocess.Popen(command, cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT,
@@ -132,6 +135,8 @@ def main():
                              "TAKEOVER in dig_test_rooms.py, changed by the values in JSON if given")
     parser.add_argument("--zero-band", type=float, default=0.0, help="The policy's commands under this become 0, as in "
                         "the robot's bundles (export_act_bundle.py)")
+    parser.add_argument("--varied", action="store_true", help="Container and machine anywhere they fit, less sand and "
+                        "holes down to the floor: scenes as in the recording of 2026-12-26 (DigExpert.vary)")
     parser.add_argument("--server", default="policy_server.py", help="The program that answers for the digger")
     parser.add_argument("--soil-backend", help="The rooms' sand, see launch_3dgs.py; default: the simulator's own")
     parser.add_argument("--isaac-python", type=Path, default=ROOT.parents[1] / ".venv/bin/python")
