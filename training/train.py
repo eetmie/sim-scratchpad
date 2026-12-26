@@ -6,6 +6,7 @@ The last 10 % of the episodes are held out: "eval_loss" is the mean absolute err
 standard deviations. Checkpoints are ordinary LeRobot ones; ``pretrained_model_ema`` has the averaged weights.
 ``--repeat`` shows some training episodes more often, such as short takeovers among hours of demonstrations, or not at
 all. Nothing is uploaded. ``--policy.type=act_extras`` adds the options of configuration_act_extras.py.
+``--resume=true --config_path=OUT/checkpoints/last/pretrained_model/train_config.json`` goes on from there.
 """
 
 import argparse
@@ -87,6 +88,8 @@ def main():
         "ema.type": "warmup", "eval_steps": 5000, "save_freq": 20_000, "log_freq": 500, "env_eval_freq": 0,
         "trackio.enable": "false", "output_dir": args.out.resolve(), "job_name": args.variant,
     }
+    if "--resume=true" in extra:  # the checkpoint's own settings, see above
+        options = {}
     given = {option.split("=")[0].lstrip("-") for option in extra}
     sys.argv = ["lerobot-train", *(f"--{k}={v}" for k, v in options.items() if k not in given), *extra]
     lerobot_train.main()
