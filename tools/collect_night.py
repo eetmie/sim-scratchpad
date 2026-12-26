@@ -7,7 +7,8 @@ session finished is kept. A session that stops writing for --stale-min is ended 
 same command again continues the dataset. Further arguments go to collect_batched.py, e.g. ``--no-splat`` or
 ``--expert-variety '{"starts": 0.5}'`` (no "empties" since it005: the empty-bucket check is gone). ``--cycles 2,10``
 alternates sessions of short and long episodes; --episodes counts the short ones, and long sessions get fewer so that
-every session lasts about as long.
+every session lasts about as long. A file named "pause" in the dataset's folder holds the next session back until it is
+gone, to lend the GPU to something else.
 
 Afterwards: uv run --script bag_to_lerobot.py /data/datasets/NAME/session_*/bags/env_* --root DIR --repo-id local/NAME
 """
@@ -108,6 +109,10 @@ def main():
     while seconds < 3600 * args.hours:
         if shutil.disk_usage(args.out).free < MIN_FREE:
             sys.exit("The disk is nearly full")
+        if (args.out / "pause").exists():
+            print(f"{time.strftime('%H:%M')} paused", flush=True)
+            while (args.out / "pause").exists():
+                time.sleep(10)
         session = args.out / f"session_{number:03d}"
         session.mkdir()
         started = time.monotonic()
