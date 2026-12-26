@@ -182,6 +182,17 @@ RANGES = {
     "command_noise": (0.0, 0.03),  # standard deviation on open valves
 }
 MACHINE, CONTAINER = "/World/excavator_bucket", "/World/container"
+# ``vary(wide=True)``: the container anywhere on the free floor beside the machine, turned any way. In the scan that
+# floor ends at the glass box's frame (inner faces, stage [m]), the truck, the stones by it and the platform's slope.
+ROOM_LOW, ROOM_HIGH = np.array((-0.285, -0.30)), np.array((0.85, 0.825))
+STONES = np.array(((0.16, 0.42), (0.30, 0.42), (0.30, 0.53), (0.16, 0.53)))
+OBSTACLES, CONTAINER_GAP = ("/Environment/collisions/truck", "/Environment/collisions/slide"), 0.008
+WIDE_MACHINE_YAW_DEG, WIDE_CONTAINER_YAW_DEG, ANY_WAY_ROUND = (-10.0, 10.0), (-40.0, 40.0), 0.3
+# The machine stays on the level part of the platform (stage [m]).
+PLATFORM_LOW, PLATFORM_HIGH = np.array((-0.31, -0.30)), np.array((0.20, 0.31))
+# ``vary(clean=True)``: the expert digs one spot until its best swath holds less than CLEANED [m] of sand, then goes to
+# any with at least NEXT_SPOT of the fullest one's sand; with less than EXHAUSTED within reach the take ends.
+CLEANED, NEXT_SPOT, EXHAUSTED, SPOT_WIDTH = 0.03, 0.85, 0.022, math.radians(2.6)
 LIGHTS = ("/Environment/kattovalo_simple", "/Environment/kattovalo_key")
 
 
@@ -282,9 +293,10 @@ class AutoDig:
         """``surface(xy)`` gives the sand height; ``depth`` is the deepest cut below it [m].
 
         The scoop starts ``far`` from the slew axis along ``azimuth`` (default: the pit centre plus ``reach``).
-        ``dump`` is the container's (centre xy, top height); without it the bucket swings ``swing_deg`` and
-        opens in the air. From joint angles ``start`` the arm first raises its boom, swings and reaches out above
-        ``transit`` (the highest sand [m]) to the dig start, so it never drags the bucket through the sand.
+        ``dump`` is the container's (centre xy, top height, how far beyond the centre the teeth stop); without it the
+        bucket swings ``swing_deg`` and opens in the air. From joint angles ``start`` the arm first raises its boom,
+        swings and reaches out above ``transit`` (the highest sand [m]) to the dig start, so it never drags the bucket
+        through the sand.
         """
         from scene_sand import BUCKET_PATH, CUT_EDGE, DEPTH, PIT_CENTER, rim_height
 
@@ -359,13 +371,13 @@ class AutoDig:
                             ("return", [self.phases[0][1][0]])]
         else:
             # Over the container the boom and arm reach out with the bucket still curled, then the bucket opens.
-            centre, top = dump
+            centre, top, beyond = dump
             towards = centre - base[:2]
             turn = math.degrees(_wrap(math.atan2(towards[1], towards[0]) - self.azimuth))
             swing[0] = self._slew0 + math.radians(turn)
             # Solve the pour (teeth over the middle, floor tipped 60 degrees down), then carry the bucket out there
             # still curled; reaching out curled would ask for an angle the arm cannot hold that far out.
-            pour, error = self._solve((float(np.hypot(*towards)) + POUR_BEYOND, top + POUR_ABOVE, 60, turn), swing)
+            pour, error = self._solve((float(np.hypot(*towards)) + beyond, top + POUR_ABOVE, 60, turn), swing)
             self.ik_error = max(self.ik_error, error)
             over = pour.copy()
             over[3] = curl[3]
@@ -773,6 +785,36 @@ def container_top(stage):
     return (low[:2] + high[:2]) / 2, float(high[2]), low[:2], high[:2]
 
 
+def apart(a, b, gap):
+    """Whether two convex outlines (corners in order) are at least ``gap`` from each other along some edge's normal."""
+    for corners in (a, b):
+        edges = np.roll(corners, -1, axis=0) - corners
+        normals = np.stack((edges[:, 1], -edges[:, 0]), axis=1) / np.linalg.norm(edges, axis=1)[:, None]
+        along_a, along_b = a @ normals.T, b @ normals.T
+        if np.any(np.maximum(along_b.min(0) - along_a.max(0), along_a.min(0) - along_b.max(0)) >= gap):
+            return True
+    return False
+
+
+def outline(stage, path):
+    """Convex outline from above of everything drawn under ``path``, in the stage's frame [m]."""
+    from pxr import Usd, UsdGeom
+    from scipy.spatial import ConvexHull
+
+    cache, points = UsdGeom.XformCache(), []
+    for prim in Usd.PrimRange(stage.GetPrimAtPath(path), Usd.TraverseInstanceProxies()):
+        if prim.IsA(UsdGeom.Mesh) and (own := UsdGeom.Mesh(prim).GetPointsAttr().Get()):
+            matrix = np.asarray(cache.GetLocalToWorldTransform(prim))
+            points.append(np.asarray(own) @ matrix[:3, :2] + matrix[3, :2])
+    points = np.concatenate(points)
+    return points[ConvexHull(points).vertices]
+
+
+def turned(corners, pivot, yaw_deg, shift):
+    c, s = math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))
+    return (corners - pivot) @ np.array(((c, s), (-s, c))) + pivot + shift
+
+
 def dig_sites(rig, height_at, *, margin=0.07):
     # margin: WALL_CLEARANCE, plus the bucket's 1 cm beyond BUCKET_HALF_WIDTH and SIDE_MARGIN's 2.5 cm at full reach,
     # so the plan check does not have to reject the swaths along the walls one by one.
@@ -843,6 +885,8 @@ class DigExpert:
         self.home = worker.motion.initial.copy()
         self.redigs = self.tries = self.vanished = 0
         self.vanish, self.segments, self.segment, self._of = None, [], None, None
+        self.wide, self.clean, self.takes_per_pit, self.take, self.spot = False, False, 1, 1, None
+        self.digs = []  # this episode's: [azimuth deg, start radius cm, sand along the swath cm, load ml]
         self.randomize()
 
     def _place(self, path, shift, yaw_deg):
@@ -884,12 +928,16 @@ class DigExpert:
         # Each range alone is reachable, but a machine moved back and away with the container pushed out is not:
         # draw the two placements again until the pour is within the arm's comfortable reach.
         for _ in range(100):
+            if self.wide:
+                self._draw_wide(draw)
             machine = (draw["machine_shift_x_m"], draw["machine_shift_y_m"], draw["machine_shift_z_m"])
-            container = (*self.rng.uniform(*RANGES["container_shift_m"], 2), 0.0)
+            shift = draw["container_shift"] if self.wide else self.rng.uniform(*RANGES["container_shift_m"], 2)
+            container = (*shift, 0.0)
             self._place(MACHINE, machine, draw["machine_yaw_deg"])
             self._place(CONTAINER, container, draw["container_yaw_deg"])
             self.rig.refresh_base()
-            if np.hypot(*(container_top(self.stage)[0] - self.rig.base[:2, 3])) + POUR_BEYOND <= MAX_POUR_REACH:
+            if (np.hypot(*(container_top(self.stage)[0] - self.rig.base[:2, 3])) + self._beyond() <= MAX_POUR_REACH
+                    and (not self.wide or self._pour_is_clear())):
                 break
             for name in ("machine_shift_x_m", "machine_shift_y_m", "machine_yaw_deg", "container_yaw_deg"):
                 draw[name] = self.rng.uniform(*RANGES[name])
@@ -897,32 +945,99 @@ class DigExpert:
             raise RuntimeError("No machine and container placement puts the container within reach")
         lights = self._draw_lights()
         self.rig.refresh_base()
-        contact = self.worker.motion.contact
-        if contact is not None:
-            from world_contact import WorldColliders
-
-            contact.obstacles = WorldColliders(self.stage)
+        self._see_colliders()
         self.worker.delay, self.worker.noise = draw["command_delay_ticks"], draw["command_noise"]
         self.sampled = {"scene": {
             "machine_shift_m": np.round(machine, 4).tolist(), "machine_yaw_deg": round(draw["machine_yaw_deg"], 2),
             "container_shift_m": np.round(container[:2], 3).tolist(),
             "container_yaw_deg": round(draw["container_yaw_deg"], 2), "lights": lights,
             "command_delay_ms": draw["command_delay_ticks"] * 10, "command_noise": round(draw["command_noise"], 4),
-            "pace": PACE, "cycles": self.cycles}}
+            "pace": PACE, "cycles": self.cycles, **({"take": self.take} if self.takes_per_pit > 1 else {})}}
         self._draw_start()
 
-    def vary(self, starts=0.0, empties=0.0):
+    def vary(self, starts=0.0, empties=0.0, wide=False, clean=False, takes_per_pit=1):
         """For collection: the share of episodes that start in a drawn pose, always with the bucket open. Episodes are
         then kept by segment (see _mark). Loads that vanished on the way (``empties``) showed the empty-bucket check,
-        which is off."""
+        which is off. ``wide``: container and machine anywhere they fit. ``clean``: dig a spot empty, then move on.
+        ``takes_per_pit``: so many episodes in a row go on with the sand the last one left, the container emptied."""
         if empties:
             raise ValueError("vanishing loads belong to the empty-bucket check, which is off since 2026-12-21")
         self.starts, self.collecting = float(starts), True
-        self._draw_start()
+        self.wide, self.clean, self.takes_per_pit = bool(wide), bool(clean), int(takes_per_pit)
+        if self.wide:
+            from pxr import UsdGeom
+
+            self.outlines = {path: outline(self.stage, path) for path in OBSTACLES}
+            for path, prim in ((MACHINE, MACHINE + "/lower_carriage"), (CONTAINER, CONTAINER)):
+                self._place(path, (0.0, 0.0, 0.0), 0.0)
+                pivot = UsdGeom.XformCache().GetLocalToWorldTransform(self.stage.GetPrimAtPath(path))
+                self.outlines[path] = outline(self.stage, prim), np.array(pivot.ExtractTranslation())[:2]
+            self.randomize()
+        else:
+            self._draw_start()
+
+    def _draw_wide(self, draw):
+        """Machine and container placements for ``wide``, drawn until both stand clear on their floors."""
+        machine, machine_pivot = self.outlines[MACHINE]
+        container, pivot = self.outlines[CONTAINER]
+        others = [*(self.outlines[path] for path in OBSTACLES), STONES]
+        while True:
+            for name in ("machine_shift_x_m", "machine_shift_y_m"):
+                draw[name] = self.rng.uniform(*RANGES[name])
+            draw["machine_yaw_deg"] = self.rng.uniform(*WIDE_MACHINE_YAW_DEG)
+            stands = turned(machine, machine_pivot, draw["machine_yaw_deg"],
+                            (draw["machine_shift_x_m"], draw["machine_shift_y_m"]))
+            if np.all(stands > PLATFORM_LOW) and np.all(stands < PLATFORM_HIGH):
+                break
+        while True:
+            any_way = self.rng.random() < ANY_WAY_ROUND
+            yaw = self.rng.uniform(-180.0, 180.0) if any_way else self.rng.uniform(*WIDE_CONTAINER_YAW_DEG)
+            centre = self.rng.uniform((-0.29, 0.50), (0.20, 0.83))
+            stands = turned(container, pivot, yaw, 0.0)
+            shift = centre - (stands.min(0) + stands.max(0)) / 2
+            stands = stands + shift
+            if (np.all(stands > ROOM_LOW) and np.all(stands < ROOM_HIGH)
+                    and all(apart(stands, other, CONTAINER_GAP) for other in others)):
+                draw["container_yaw_deg"], draw["container_shift"], self.container_yaw = yaw, shift, yaw
+                return
+
+    def _see_colliders(self):
+        """Take the container's new place into the arm's hard stops and the plan checks."""
+        contact = self.worker.motion.contact
+        if contact is not None:
+            from world_contact import WorldColliders
+
+            contact.obstacles = WorldColliders(self.stage)
+
+    def _pour_is_clear(self):
+        """Whether the arm can bring a bucket from a level pit over the container and back without touching anything:
+        beside the truck there is not always room."""
+        if self.worker.motion.contact is None:
+            return True
+        self._see_colliders()
+        centre, top, *_ = container_top(self.stage)
+        for carry_above in CARRY_ABOVE:
+            plan = AutoDig(self.rig, dump=(centre, top, self._beyond()), carry_above=carry_above)
+            poses = [(name, q) for name, targets in plan.phases for q in targets]
+            while poses[0][0] != "lift":
+                poses.pop(0)
+            if plan.ik_error < 0.01 and self._path_clear([*poses, poses[0]]):
+                return True
+        return False
+
+    def _beyond(self):
+        """How far beyond the container's centre the teeth stop: less where it is turned and shorter from here."""
+        if not self.wide:
+            return POUR_BEYOND
+        half = np.ptp(self.outlines[CONTAINER][0], axis=0) / 2
+        towards = container_top(self.stage)[0] - self.rig.base[:2, 3]
+        along = math.atan2(towards[1], towards[0]) - math.radians(self.container_yaw)
+        reach = min(half[0] / max(abs(math.cos(along)), 1e-6), half[1] / max(abs(math.sin(along)), 1e-6))
+        return POUR_BEYOND * min(1.0, reach / half[1])
 
     def _draw_start(self):
         """The joint angles the next episode starts from: the saved pose, or a drawn one clear of everything."""
-        from scene_sand import BUCKET_PATH, CUT_EDGE, PIT_SIZE
+        from scene_sand import BUCKET_PATH, CUT_EDGE, PIT_CENTER, PIT_SIZE, rim_height
 
         motion = self.worker.motion
         motion.initial = self.home.copy()
@@ -947,6 +1062,14 @@ class DigExpert:
             over = [basin[np.all(np.abs(basin[:, :2]) < PIT_SIZE / 2 + 0.03, axis=1), 2] for _, basin in points]
             if any(len(z) and z.min() < START_OVER_RIM for z in over):
                 continue
+            if self.wide and any(np.any(world[:, :2] < (-np.inf, ROOM_LOW[1])) or np.any(world[:, :2] > ROOM_HIGH)
+                                 for world, _ in points):
+                continue  # through a glass panel
+            if self.wide:  # and with a clear way to the pit, past the container and the truck
+                way = AutoDig(self.rig, start=q, transit=float(rim_height(PIT_CENTER))).phases
+                way = [(name, target) for name, targets in way[:3] for target in targets if name in TRANSIT]
+                if not self._path_clear([("start", q), *way]):
+                    continue
             if any(near_walls(basin) or motion.contact.obstacles.hits(world, world, OBJECT_CLEARANCE)
                    for world, basin in points):
                 continue
@@ -991,7 +1114,9 @@ class DigExpert:
         plan = self.plan
         if plan.phases[plan.phase][0] == "swing" and not self._weighed:
             self._weighed = True
-            if self.load_ml() < EMPTY_BELOW_ML:
+            load = self.load_ml()
+            self.digs[-1].append(round(load))
+            if load < EMPTY_BELOW_ML:
                 self._spoil(plan, ("dig",), "came up empty")
         timeouts = len(plan.timeouts)
         if FULL_ML is not None and plan.phases[plan.phase][0] == "scoop":
@@ -1004,6 +1129,17 @@ class DigExpert:
         """Sand resting in the container plus grains above its floor footprint [ml]."""
         _, top, low, high = container_top(self.stage)
         soil = self.sand.soil
+        if self.wide:  # a box turned any way: count in its own frame, not what lies beside its corners
+            from pxr import UsdGeom
+
+            corners, pivot = self.outlines[CONTAINER]
+            shift = np.array(UsdGeom.XformCache().GetLocalToWorldTransform(
+                self.stage.GetPrimAtPath(CONTAINER)).ExtractTranslation())[:2] - pivot
+            points = soil.state.particle_q.numpy()
+            points = points[points[:, 2] < top + 0.05, :2]
+            local = turned(points - shift, pivot, -self.container_yaw, 0.0)
+            inside = np.all((local > corners.min(0)) & (local < corners.max(0)), axis=1)
+            return 1e6 * float(inside.sum()) * soil.particle_volume
         if self.sand.backend != "pbd":
             return 1e6 * soil.volume_inside((*low[:2], -np.inf), (*high[:2], top + 0.05))
         inside = ((soil.cx > low[0] + 0.01) & (soil.cx < high[0] - 0.01)
@@ -1017,12 +1153,7 @@ class DigExpert:
 
     def _plan(self):
         soil = self.sand.soil
-        height = soil.height.copy()
-
-        def height_at(xy):
-            index = np.clip(((np.asarray(xy) - soil.origin) / soil.cfg.cell).astype(int), 0, soil.n - 1)
-            return height[index[..., 1], index[..., 0]]
-
+        height, height_at = soil.height, self._height_at()
         from scene_sand import PIT_SIZE, local_xy
 
         pit = np.all(np.abs(local_xy(np.stack((soil.cx, soil.cy), axis=-1))) < PIT_SIZE / 2, axis=-1)
@@ -1032,24 +1163,59 @@ class DigExpert:
         sites = dig_sites(self.rig, height_at)
         # Some variety: one of the fullest few swaths, not always the fullest; then the rest, fullest first.
         order = [*self.rng.permutation(min(4, len(sites))), *range(4, len(sites))]
+        if self.clean:
+            order = self._next_spot(sites)
         fallback = None
         for index in order:
-            azimuth, far, _ = sites[index]
+            azimuth, far, sand = sites[index]
             for carry_above in CARRY_ABOVE:
-                plan = AutoDig(self.rig, height_at, azimuth=azimuth, far=far, dump=(centre, top),
+                plan = AutoDig(self.rig, height_at, azimuth=azimuth, far=far, dump=(centre, top, self._beyond()),
                                carry_above=carry_above, start=start, transit=transit)
                 if plan.ik_error >= 0.01:
                     break
                 if self._collision_free(plan, height_at):
                     plan.corner_clear = lambda a, b, name, height_at=height_at: self._path_clear(
                         [("start", a), (name, b)], height_at, loaded=name in ("swing", "carry"))
+                    if self.spot is None or abs(azimuth - self.spot) > SPOT_WIDTH:
+                        self.spot = azimuth
+                    self.digs.append([round(math.degrees(azimuth), 1), round(100 * far), round(100 * sand, 1)])
                     return plan
                 fallback = fallback or plan
         if fallback is None:
             raise RuntimeError("No reachable dig site in the pit")
         self.unclear_plans += 1
         fallback.unclear = True
+        self.digs.append([None, None, None])
         return fallback
+
+    def _next_spot(self, sites):
+        """The order to try ``sites`` in (fullest first) when digging one spot empty: this spot while it holds enough,
+        else any of about the fullest ones, and the rest only if none of those can be reached."""
+        sand = np.array([site[2] for site in sites])
+        first = []
+        if self.spot is not None:
+            first = [i for i, site in enumerate(sites) if abs(site[0] - self.spot) < SPOT_WIDTH and sand[i] >= CLEANED]
+        if not first:
+            self.spot = None
+            first = self.rng.permutation(np.flatnonzero(sand >= NEXT_SPOT * sand[0])).tolist()
+        return [*first, *(i for i in range(len(sites)) if i not in set(first))]
+
+    def _height_at(self):
+        """The sand's height now, as a function of stage xy."""
+        soil, height = self.sand.soil, self.sand.soil.height.copy()
+
+        def height_at(xy):
+            index = np.clip(((np.asarray(xy) - soil.origin) / soil.cfg.cell).astype(int), 0, soil.n - 1)
+            return height[index[..., 1], index[..., 0]]
+
+        return height_at
+
+    def _exhausted(self):
+        """Whether the pit has nothing left worth a scoop: the last one already found too little, although the fullest
+        swaths are tried first (sand by the walls and the front edge can be out of reach), or there is none anywhere."""
+        last = self.digs[-1][2] if self.digs else None
+        return (last is not None and last < 100 * EXHAUSTED
+                or dig_sites(self.rig, self._height_at())[0][2] < EXHAUSTED)
 
     def _collision_free(self, plan, height_at=None):
         """Whether every planned move, also slewed SIDE_MARGIN either way, clears the pit's rim and floor and the
@@ -1113,18 +1279,23 @@ class DigExpert:
         self.stalls += self.plan.stalls
         self.reliefs += self.plan.reliefs
         self._finished, self.plan, self.cycle = self.plan, None, self.cycle + 1
-        if self.cycle < self.cycles:
+        empty = self.clean and self._exhausted()
+        if self.cycle < self.cycles and not empty:
             return command, False
         poured = self.container_ml() - self.start_ml
         self.result = {"container_ml": round(poured, 1), "timeouts": self.timeouts, "stalls": self.stalls,
                        "boom_reliefs": self.reliefs, "unclear_plans": self.unclear_plans, "redigs": self.redigs,
-                       "vanished": self.vanished}
+                       "vanished": self.vanished, "digs": self.digs}
+        self.digs = []
         if self.collecting:
             self.result["segments"] = [{k: v for k, v in s.items() if k != "plan"} for s in self.segments]
         # A cycle with no clear plan may have scraped a wall, so its episode is not kept either.
         clean = not self.timeouts and not self.unclear_plans
         kept = any(s["keep"] and s["stage"] != "start" for s in self.segments) if self.collecting else clean
-        self.requests.append("keep" if poured > 50.0 * self.cycles and kept else "discard")
+        self.requests.append("keep" if poured > 50.0 * self.cycle and kept else "discard")
+        # The next take goes on in the same pit, as after emptying the container; the sand's reset takes it over.
+        self.sand.keep_pit = self.take < self.takes_per_pit and not empty
+        self.take, self.spot = self.take + 1 if self.sand.keep_pit else 1, None
         self.redigs = self.vanished = 0
         self.cycle, self.timeouts, self.stalls, self.reliefs, self.unclear_plans = 0, [], 0, 0, 0
         self.waiting = True

@@ -3,7 +3,8 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from dig_expert import LIGHTS, SCOOP_LENGTH, WALL_CLEARANCE, DigExpert, dig_sites, near_walls
+from dig_expert import (
+    CLEANED, LIGHTS, SCOOP_LENGTH, WALL_CLEARANCE, DigExpert, apart, dig_sites, near_walls, turned)
 from hydraulic_motion import SteppedWorker
 from scene_sand import DEPTH, PIT_SIZE, local_xy, rim_height
 
@@ -90,3 +91,37 @@ def test_the_wide_light_never_hides_the_small_one():
         expert._draw_lights()
         wide, small = (UsdGeom.XformCache().GetLocalToWorldTransform(light.GetPrim())[3][2] for light in lights)
         assert small < wide - 0.005  # the wide one is an opaque panel, which would hide the small one
+
+
+def test_one_spot_is_dug_empty_before_the_next():
+    expert = DigExpert.__new__(DigExpert)
+    expert.rng, expert.spot = np.random.default_rng(0), 0.2
+    step = math.radians(2.5)
+    sites = [(0.5, 0.7, 0.08), (0.2 + step, 0.7, 0.05), (0.2, 0.7, 0.04), (0.2, 0.6, CLEANED / 2), (-0.3, 0.7, 0.03)]
+    assert expert._next_spot(sites) == [1, 2, 0, 3, 4]  # the fullest swath at this spot, the others only as a way out
+    empty = [(0.5, 0.7, 0.08), (-0.3, 0.7, 0.075), (0.0, 0.7, 0.05), (0.2, 0.7, CLEANED / 2)]
+    orders = [expert._next_spot(empty) for _ in range(20)]
+    assert expert.spot is None and {order[0] for order in orders} == {0, 1}  # any of the fullest ones
+    assert all(sorted(order) == [0, 1, 2, 3] for order in orders)
+
+
+def test_a_take_ends_when_only_sand_out_of_reach_is_left(monkeypatch):
+    expert = DigExpert.__new__(DigExpert)
+    expert.rig, expert._height_at = None, lambda: None
+    fullest = 0.10
+    monkeypatch.setattr("dig_expert.dig_sites", lambda rig, height_at: [(0.0, 0.7, fullest)])
+    expert.digs = [[0.0, 70, 4.0, 500], [None, None, None, 300]]
+    assert not expert._exhausted()  # plenty left, and a fallback plan says nothing about the sand
+    expert.digs.append([0.0, 70, 1.6, 160])
+    assert expert._exhausted()  # 10 cm somewhere, but the expert already had to go where there was next to none
+    fullest, expert.digs = 0.02, []
+    assert expert._exhausted()
+
+
+def test_outlines_turn_about_their_pivot_and_know_when_they_touch():
+    box = np.array(((0.0, 0.0), (2.0, 0.0), (2.0, 1.0), (0.0, 1.0)))
+    np.testing.assert_allclose(turned(box, np.zeros(2), 90.0, (5.0, 0.0)), ((5, 0), (5, 2), (4, 2), (4, 0)), atol=1e-9)
+    assert apart(box, box + (2.1, 0), 0.05) and not apart(box, box + (2.1, 0), 0.2)
+    diamond = turned(box, box.mean(0), 45.0, (1.9, 1.4))
+    assert apart(box, diamond, 0.05)  # only a slanted edge separates them
+    assert not apart(box, turned(box, box.mean(0), 45.0, (1.0, 0.5)), 0.0)

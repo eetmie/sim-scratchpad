@@ -864,6 +864,28 @@ def test_a_carried_load_weighs_what_it_should():
         controller.close()
 
 
+def test_a_kept_pit_goes_on_as_it_was_left_and_only_once():
+    stage, _ = scene()
+    controller = SandController(stage, device="cpu", seed=5)
+    try:
+        controller.reset()
+        soil = controller.soil
+        aside = np.linalg.norm(local_xy(np.dstack((soil.cx, soil.cy))), axis=-1)
+        soil.height[soil.block] = soil.base[soil.block] + np.clip(0.01 + 0.4 * aside, 0, 0.05)[soil.block]  # a hollow
+        soil.height[0, 0] += 0.03  # spilled beside the pit
+        left = soil.height.copy()
+        controller.keep_pit = True
+        controller.reset()
+        np.testing.assert_allclose(soil.height[soil.block], left[soil.block], atol=1e-4)
+        assert soil.height[0, 0] == soil.base[0, 0]  # the rest is cleared
+        assert controller.sampled["terrain"] == {"kept": True}
+        controller.reset()  # and the next one is new
+        assert "level" in controller.sampled["terrain"]
+        assert np.abs(soil.height[soil.block] - left[soil.block]).max() > 0.01
+    finally:
+        controller.close()
+
+
 @pytest.mark.parametrize(
     "level, yaw, shift", ((0.0, 35.0, (-0.05, 0.03, 0)), (0.06, 83.0, (-0.081, 0.038, 0))),
     ids=("under-the-wall-top", "heaped-over-it"),

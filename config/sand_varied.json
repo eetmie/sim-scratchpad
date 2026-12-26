@@ -1,0 +1,21 @@
+{
+  "randomize": {
+    "terrain": {
+      "level": [-0.055, 0.0],
+      "roughness": [0.0, 0.004],
+      "roughness_scale": [0.02, 0.08],
+      "tilt": [0.0, 0.05],
+      "hills": [0, 8],
+      "hill_height": [0.02, 0.07],
+      "hill_radius": [0.06, 0.16],
+      "holes": [0, 8],
+      "hole_depth": [0.02, 0.08],
+      "hole_radius": [0.05, 0.16],
+      "elongation": [1.0, 3.5],
+      "flat": [0.0, 0.6],
+      "heaps": [0, 1],
+      "heap_height": [0.06, 0.13],
+      "heap_radius": [0.15, 0.25]
+    }
+  }
+}

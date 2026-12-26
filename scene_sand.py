@@ -352,6 +352,7 @@ class SandController:
         if config is not None:
             self.set_soil(**self.parameters)
         self._rng = None if seed is None else np.random.default_rng(seed)
+        self.keep_pit = False  # the next reset leaves the pit's sand as it lies and only clears the rest
         self.sampled = {}
         self._reset_publication()
         self._initial_height = self.soil.height.copy()
@@ -414,7 +415,10 @@ class SandController:
             terrain = random_terrain(self._rng, PIT_SIZE / 2, ranges.get("terrain", {}))
         terrain = terrain or self.config.get("terrain")
         top = self._initial_height
-        if terrain:
+        if self.keep_pit:
+            self.keep_pit = False
+            self.sampled["terrain"], top = {"kept": True}, self._left_over()
+        elif terrain:
             self.sampled["terrain"] = terrain
             xy = np.dstack((self.soil.cx, self.soil.cy))
             top = rim_height(xy) + terrain_surface(terrain, local_xy(xy), PIT_SIZE / 2, DEPTH, self.soil.cfg.cell)
@@ -428,6 +432,17 @@ class SandController:
             self.feedback.reset()
         if terrain:
             self.publish()  # the saved scene only holds the flat fill
+
+    def _left_over(self):
+        """The pit's surface now, as a fill height. The drawn bed lies a few millimetres over the sand it stands for:
+        lowered by that much, so that the pit gains nothing from one take to the next."""
+        soil, area = self.soil, self.soil.cfg.cell**2
+        surface = np.maximum(soil.height, soil.base)
+        low, high = corners()[:, :2].min(0), corners()[:, :2].max(0)
+        volume = soil.volume_inside((*low, -np.inf), (*high, np.inf)) if self.backend != "pbd" else math.inf
+        thick = (surface - soil.base)[soil.block]
+        lower = min(np.linspace(0.0, 0.02, 201), key=lambda d: abs(np.maximum(thick - d, 0).sum() * area - volume))
+        return np.where(soil.block, np.maximum(surface - lower, soil.base), soil.plain)
 
     def _clear_layer(self):
         """Back to the saved scene, without making or removing a prim: batched collection copies only values."""
