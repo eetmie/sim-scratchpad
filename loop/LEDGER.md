@@ -813,3 +813,100 @@ On the 4-minute test scenes (seed 910000, episode 0 of rooms 0-3), so their take
   s9000's 5089 ml by more than one standard error and no scene under 4179. Also measured: how much the plan changes with
   the map of another moment, against other noise.
 - Doubt: maps never helped in the sim so far (v5_strip and v3's maps).
+- Held-out loss 0.00308 (step 500), 0.00316 (1500), 0.00270 (3000), 0.00263 (3999); s9000 has 0.00262.
+- Does it use the map? 96 held-out moments, 14 committed rows, mean change of the next 15 rows (error against the recording
+  0.0415): map missing 0.0020 (error +0.0004 +- 0.0005), all heights +3 cm 0.0010, -3 cm 0.0009, map of another take 0.0062
+  (error +0.0083 +- 0.0050); cabin black 0.0077, of another take 0.0281 (+0.0386); joint angles of another take 0.1080
+  (+0.1914); other noise 0.0185. With the slew still, where it digs, the same picture. The map is as good as ignored.
+- Test (2026-12-26, both on the drawing without the dark gap, answers from the Spark):
+
+  | Model | Mean ml | Worst scene | Against s9000 |
+  |---|---:|---:|---:|
+  | sim24map, 4000 steps | 4908 | 3247 | -6 +- 162, better in 4 of 8 |
+  | s9000 again | 4914 | 2980 | (old drawing: 5089, worst 4179; -176 +- 207) |
+
+  Worst for both: room 1's first scene, a dark room, scoops getting smaller. v5 took 5076 there (old drawing).
+- Verdict: not better, map unused. No longer run of it. Joint angles carry the plan, so first those get hidden (below).
+
+## Joint angles hidden, sim24joints (2026-12-26, supervised; written before the training ended)
+- `--model.joints-hidden 0.125`: in 12.5 % of the samples the angles are masked out of the prompt, in half of those no committed
+  rows either. Nothing else changes: s9000's recordings and cameras, 2500 steps from s9000, rate 5e-5. Fills the Spark's time
+  until sand-mpm-2026-12-26 is ready; the long run on that set (about 20000 steps) starts from it or from s9000.
+- Expect: the plan changes more with the cabin picture of another moment (now 0.028) and less with the joint angles of another
+  (0.108), and no loss in the test (4914 on the new drawing). If it digs worse by more than one standard error, not used.
+- Plan check on the Spark (96 held-out moments of sim24_val, 14 committed rows, use_check.py). Error of the plan against the
+  recording, in brackets how much the next 15 rows change:
+
+  | Input changed | s9000 | sim24joints |
+  |---|---:|---:|
+  | nothing | 0.041 | 0.040 |
+  | joint angles hidden | 0.135 (0.052) | 0.049 (0.013) |
+  | joint angles of another moment | 0.211 (0.099) | 0.136 (0.055) |
+  | cabin picture of another moment | 0.088 (0.036) | 0.087 (0.031) |
+  | arm picture of another moment | 0.051 (0.009) | 0.053 (0.011) |
+
+- So it now plans almost as well without the angles, and wrong angles hurt it less, as expected. It does not lean more on the
+  cabin picture when the angles are shown, against the expectation.
+- Tests of sim24joints/2499 (8 scenes of 4 min each; min of the last three `poured_ml`):
+
+  | Scenes | sim24joints | Worst | Against |
+  |---|---:|---:|---|
+  | old | 5272 | 4410 | s9000 4914: +359 +- 188, better in 6 of 8; v5 5434: -161 +- 86 |
+  | varied | 4256 | 1780 | v5 4201: +55 +- 219, better in 3 of 8; expert 4709: -453 +- 161 |
+  | varied | (s9000: 3659) | (1164) | s9000: +597 +- 440, better in 4 of 8; without the frozen scene +178 |
+
+  It also had 2500 steps more than s9000, so the gain is not proven to come from the hiding.
+- s9000 froze in one varied scene (room 3, episode 0): from 43.5 s on, right after its second dump, bucket open over the container, only
+  zeros for 196 s. The test shows the model its committed zeros; the robot's software does not (`standstill` in vla_pi05.py,
+  `free_when_still` here). sim24joints stood still for 0.6 s at most.
+
+## Recording with more variety and long digs, sand-mpm-2026-12-26 (2026-12-25, supervised; written before it started)
+- Why: on the real machine s9000 missed the container when it stood far from its usual place, dug beside the right
+  glass without getting anything, and scooped where it had already reached the floor. The old expert always took one
+  of the four fullest swaths, so it levelled the pit and never emptied a spot; the container moved only +-4 cm and
+  +-15 deg.
+- Container: anywhere it fits between the truck, the stones and the frame (about +-13 cm sideways, +-4 cm in depth),
+  30 % of the takes turned any way round, else up to +-40 deg; the machine up to +-10 deg. Placements without a free
+  way for the pour are drawn again.
+- Digging: one spot until less than 3 cm of sand is left in it, then a swath with at least 85 % of the fullest one's
+  sand. Takes of 10 and 2 scoops (two sessions of three are long), three takes in a row on the same pit with the
+  container emptied and moved in between, so up to 30 scoops from one pit. Sand level and holes vary more, with fewer
+  big heaps: about 18 litres in a pit, of which 30 scoops take 15 (config/sand_varied.json). A take ends early when
+  the pit has no 2.2 cm of sand left within reach, and the next one gets a new pit.
+- Drawing fault found on the way: sand heaped higher than the container's wall left a gap behind the wall, through
+  which the camera saw the floor (dark patches in full containers). It is in all sets up to sand-mpm-2026-12-24 and in
+  the tests up to now, so models are compared again on the corrected drawing.
+- Expected from a model trained on it: at least as much sand as s9000 in the old test (seed 910000), and clearly more
+  in the new one (dig_test.py --varied: container anywhere, uneven pits). If the old test drops by more than one
+  standard error, train on both sets together.
+
+## Baselines for the varied set and the corrected drawing (2026-12-26, supervised)
+- sand-mpm-2026-12-26 is complete: 440 of 444 episodes successful, 456 after cutting, 10.17 h, 10.4 h of recording.
+- 8 scenes of 4 min, seed 910000, mpm-explicit, dead zone 0.02; `--varied` worked at once.
+
+  | Scenes | Digger | Mean ml | Worst | Contact s per scene |
+  |---|---|---:|---:|---:|
+  | old | v5 | 5434 | 5047 | 0.8 |
+  | old | s9000 (Spark) | 4914 | 2980 | 0.4 |
+  | varied | expert | 4709 | 2500 | 3.7 |
+  | varied | v5 | 4201 | 1986 | 6.4 |
+
+- v5 against s9000 in the old scenes: +520 +- 247, better in 8 of 8. The new drawing changes v5 by -49 +- 34, so it hardly matters.
+- v5 against the expert in the varied scenes: -508 +- 116, worse in 8 of 8. The worst scene is poor for the expert too.
+- Next: ACT v6, v5's recipe on the varied set only (100000 steps, under two hours). It tells cheaply whether the set teaches more
+  before pi0.5 gets its long run on it. Expect: at least 4201 + one standard error in the varied scenes, not under 5434 minus one in the
+  old ones; if the old ones drop by more, train on both sets.
+
+
+## The long pi0.5 run on the varied set, sim26 (2026-12-26, supervised; written before the tests of sim24joints were in)
+- sim24joints ended at a held-out loss of 0.002698 (s9000: 0.002619; the loss is measured with the angles shown).
+- Which start: sim24joints/2499 with 12.5 % hidden if, against s9000 in the same scenes, it is not worse by more than one standard
+  error in the old or the varied scenes. Otherwise s9000 (sim24ends/999) without hiding.
+- Set: sand-mpm-2026-12-26 alone, 456 episodes less the held-out ones. 20000 steps of 32, rate 5e-5 falling to 5e-6, about 40 h.
+- Looks along the way in both kinds of scenes at steps 4000, 10000 and 20000; stopped early if 10000 is no better than 4000 in either.
+- Expect: at 20000 clearly over s9000 in the varied scenes, and in the old ones not under it by more than one standard error.
+- By that rule sim24joints stays the start (13:35).
+- Started 2026-12-26 13:02 from sim24joints/2499 with 12.5 % hidden, before s9000's test in the varied scenes was in; to be started again
+  from s9000 if that one is better there by more than one standard error. 444 episodes, 9.98 h. The scaling of angles and commands is that
+  of sim26, nearly the same as sim24's.
+- This PC cannot hold the ACT training, a transfer and a simulator test at once: the test grows to 15 GB by the end of a scene.
