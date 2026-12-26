@@ -3,6 +3,7 @@
 import math
 
 import numpy as np
+from scipy.ndimage import maximum_filter
 from scipy.spatial import ConvexHull
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade, Vt
 
@@ -247,8 +248,9 @@ def create_soil(device=None, *, stage=None, backend="pbd"):
 class _BedTopology:
     """Cache occupied triangles and separately track height-dependent bridges across solid steps."""
 
-    def __init__(self, soil, occupied):
-        self.occupied = occupied
+    def __init__(self, soil, occupied, tucked=None):
+        """``tucked``: dry wall cells the drawn sand runs on into, see SandController._tuck."""
+        self.occupied, self.tucked = occupied, tucked
         self.indices = soil.indices
         rows, cols = np.nonzero(occupied)
         self.faces = None
@@ -267,10 +269,15 @@ class _BedTopology:
         cells = soil.indices.reshape(soil.n - 1, soil.n - 1, 2, 3)[y0:y1-1, x0:x1-1]
         indices = cells[wet_cells].reshape(-1, 3)
         triangles = (indices // soil.n - y0) * (x1 - x0) + (indices % soil.n - x0)
-        self.candidates = triangles[np.any(wet.ravel()[triangles], axis=1)]
         self.threshold = 2 * soil.cfg.cell
+        drawn = np.any(wet.ravel()[triangles], axis=1)
+        inside = np.zeros(len(triangles), dtype=bool)  # sand up to and into a wall, all at the sand's own height
+        if tucked is not None:
+            inner = tucked[self.window].ravel()[triangles]
+            inside = np.any(inner, axis=1) & np.all(inner | wet.ravel()[triangles], axis=1)
+        self.candidates, inside = triangles[drawn | inside], inside[drawn | inside]
         support = soil.base[self.window].ravel()[self.candidates]
-        self.steps = np.flatnonzero(np.ptp(support, axis=1) > self.threshold)
+        self.steps = np.flatnonzero((np.ptp(support, axis=1) > self.threshold) & ~inside)
         self.tops = support[self.steps].max(axis=1)
 
     def update(self, points):
@@ -543,15 +550,42 @@ class SandController:
         centre = (mass[:, None] * soil.positions[active][inside]).sum(axis=0) / mass.sum()
         return np.array((force, np.cross(centre, force)))
 
+    def _tuck(self, occupied):
+        """Wall cells of an object that the sand inside it is drawn into, and at what height [m].
+
+        The bed ends at the last cell before a wall, and between that and the wall one looked through a gap of up to a
+        centimetre onto the container's floor. Lower sand runs on level inside the wall, for two cells, as a wall that
+        runs askew to the grid can lie that far off; higher sand slopes down onto the wall.
+        """
+        soil = self.soil
+        tucked, level = np.zeros_like(occupied), np.full(occupied.shape, -np.inf, np.float32)
+        rows, cols = np.nonzero(soil.footprint)
+        if not len(rows):
+            return tucked, level
+        window = np.s_[rows.min():rows.max() + 1, cols.min():cols.max() + 1]
+        held, top = (occupied & soil.footprint)[window], soil.base[window] - 1e-3
+        wall = soil.footprint[window] & ~held
+        sand = np.where(held, soil.height[window], -np.inf)
+        first = maximum_filter(sand, 3)
+        into = wall & np.isfinite(first)
+        sand[into] = np.minimum(first, top)[into]
+        second = maximum_filter(np.where(first < top, sand, -np.inf), 3)
+        deeper = wall & ~into & np.isfinite(second) & (second < top)
+        sand[deeper] = second[deeper]
+        tucked[window], level[window] = into | deeper, sand
+        return tucked, level
+
     def _publish_bed(self):
         soil = self.soil
         occupied = soil.height - soil.base > 1e-6
+        tucked, level = self._tuck(occupied)
         layout = self._topology
         new_layout = (
             layout is None or layout.indices is not soil.indices or not np.array_equal(occupied, layout.occupied)
+            or not np.array_equal(tucked, layout.tucked)
         )
         if new_layout:
-            layout = _BedTopology(soil, occupied)
+            layout = _BedTopology(soil, occupied, tucked)
             self._topology = layout
         topology_changed = new_layout
         if layout.window is None:
@@ -561,6 +595,7 @@ class SandController:
             height = soil.render_height(window=window)
             edges = self._support_edges[window]
             height[edges] = soil.height[window][edges]
+            height[tucked[window]] = level[window][tucked[window]]
             points, normals = soil.mesh_vertices(height, window, cropped=True)
             topology_changed |= layout.update(points)
             points, normals = points[layout.used], normals[layout.used]

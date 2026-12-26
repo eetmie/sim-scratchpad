@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from pxr import Tf, Usd, UsdGeom, UsdPhysics, UsdShade
+from pxr import Gf, Tf, Usd, UsdGeom, UsdPhysics, UsdShade
 
 from scene_sand import (
     BUCKET_PATH,
@@ -860,5 +860,48 @@ def test_a_carried_load_weighs_what_it_should():
         # Only the share the grain impulses did not already report is added.
         assert controller._carried_weight(bucket, -0.25 * weight)[0][2] == pytest.approx(-0.75 * weight)
         assert not controller._carried_weight(bucket, -2 * weight).any()
+    finally:
+        controller.close()
+
+
+@pytest.mark.parametrize(
+    "level, yaw, shift", ((0.0, 35.0, (-0.05, 0.03, 0)), (0.06, 83.0, (-0.081, 0.038, 0))),
+    ids=("under-the-wall-top", "heaped-over-it"),
+)
+def test_sand_in_the_turned_container_is_drawn_right_up_to_its_walls(level, yaw, shift):
+    """The camera looks steeply over the front wall: any gap behind it shows the container's floor."""
+    from matplotlib.tri import Triangulation
+
+    stage = Usd.Stage.Open(str(ROOT / "demo_env.usd"), load=Usd.Stage.LoadNone)
+    for path in ("/World/excavator_bucket", "/World/container"):
+        stage.Load(path)
+    stage.SetEditTarget(stage.GetSessionLayer())
+    root = UsdGeom.Xformable(stage.GetPrimAtPath("/World/container"))
+    turn = Gf.Rotation((0, 0, 1), yaw)
+    before = UsdGeom.XformCache().GetLocalToWorldTransform(root.GetPrim())
+    pivot = before.ExtractTranslation()
+    after = before * Gf.Matrix4d(1).SetTranslate(-pivot) * Gf.Matrix4d(turn, pivot + Gf.Vec3d(*shift))
+    parent = UsdGeom.XformCache().GetParentToWorldTransform(root.GetPrim())
+    root.MakeMatrixXform().Set(after * parent.GetInverse())
+    controller = SandController(stage, device="cpu")
+    try:
+        soil = controller.soil
+        inside = soil.footprint & (soil.base < -0.003)  # its floor and the sloping end, not the walls
+        assert inside.sum() > 1000
+        soil.height[inside] = level
+        controller.publish()
+        mesh = UsdGeom.Mesh.Get(stage, f"{PIT_PATH}/Sand")
+        points = np.asarray(mesh.GetPointsAttr().Get())
+        faces = np.asarray(mesh.GetFaceVertexIndicesAttr().Get()).reshape(-1, 3)
+        covered = Triangulation(points[:, 0], points[:, 1], faces).get_trifinder()
+        assert (covered(soil.cx[inside], soil.cy[inside]) >= 0).all()
+        # Up to 3 mm from the inner faces of the walls, given for the container as the scene file has it.
+        x0, y0, x1, y1 = -0.141, 0.507, 0.045, 0.765
+        along = np.linspace(0.03, 0.97, 200)
+        x, y = x0 + (x1 - x0) * along, y0 + (y1 - y0) * along
+        strip = np.concatenate([np.c_[x, 0 * x + y0], np.c_[x, 0 * x + y1], np.c_[0 * y + x0, y], np.c_[0 * y + x1, y]])
+        strip = np.insert(strip, 2, ((0,), (1,)), axis=1) @ np.asarray(before.GetInverse() * after)
+        assert (covered(*strip[:, :2].T) >= 0).mean() > 0.98
+        assert points[:, 2].max() < level + 0.01  # and no wall carries a sheet of sand
     finally:
         controller.close()
